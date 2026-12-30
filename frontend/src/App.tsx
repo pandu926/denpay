@@ -92,7 +92,6 @@ export function App() {
     const { publicKey, provider } = await connectSolanaWallet(adapter);
     setSolanaWallet(publicKey);
     setSolanaProvider(provider);
-
     if (withSiws) {
       const nonceRes = await apiRequest<{ nonce: string; message: string }>('/api/auth/nonce', {
         method: 'POST',
@@ -139,12 +138,11 @@ export function App() {
   const liveSol = vaultData?.live_market_telemetry;
 
   return (
-    <div className="min-h-screen bg-[#07090d] text-slate-100">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#050507] text-[#f5f5f7]">
       <Navbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         terminalConfig={terminalConfig}
-        vibedMode={publicConfig?.vibed_mode || 'sandbox'}
         solPrice={liveSol?.price_usd ? Number(liveSol.price_usd) : null}
         solChange24h={liveSol?.change_24h_pct ? Number(liveSol.change_24h_pct) : null}
         solanaWallet={solanaWallet}
@@ -155,14 +153,14 @@ export function App() {
         onConnectEvm={handleConnectEvm}
       />
 
-      <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
+      <main className="mx-auto w-full max-w-[1280px] px-4 py-6 pb-24 sm:px-6 lg:pb-12">
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.24, ease: 'easeOut' }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
           >
             {activeTab === 'overview' && (
               <AutopilotOSView
@@ -180,7 +178,7 @@ export function App() {
                 terminalConfig={terminalConfig}
                 solanaWallet={solanaWallet}
                 solanaProvider={solanaProvider}
-                onRequireWallet={() => alert('Click "Connect Wallet" in the top right to trade.')}
+                onRequireWallet={() => alert('Click "Connect" in the top right to trade.')}
                 onHarvestCreated={() => refreshAll()}
               />
             )}
@@ -216,15 +214,17 @@ export function App() {
         </AnimatePresence>
       </main>
 
-      <footer className="mt-12 border-t border-[#141c26] py-6 text-xs text-slate-500">
-        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 sm:px-6">
+      <footer className="hidden border-t border-white/[0.06] py-6 text-xs text-[#5c606a] lg:block">
+        <div className="mx-auto flex max-w-[1280px] items-center justify-between px-6">
           <span>
-            <b>DenPay</b> · Never-Sell Cross-Chain Wealth, Social Trading &amp; Virtual Card OS ·
-            Non-custodial interface (virtual cards issued via Vibed)
+            DenPay · Non-custodial interface on Solana · Virtual cards issued via Vibed
           </span>
-          <span className="font-mono text-[11px]">
-            Rust Axum · PostgreSQL 17 · React + Tailwind · Solana Mainnet
-          </span>
+          <button
+            onClick={() => setActiveTab('telemetry')}
+            className="font-mono text-[11px] hover:text-white"
+          >
+            System Status &amp; Audit →
+          </button>
         </div>
       </footer>
     </div>

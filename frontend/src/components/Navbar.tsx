@@ -5,9 +5,8 @@ import {
   ArrowLeftRight,
   CandlestickChart,
   CreditCard,
-  Cpu,
+  Layers,
   ShieldCheck,
-  Wallet,
   X,
 } from 'lucide-react';
 import { TerminalConfig } from '../lib/vibedTerminal';
@@ -19,7 +18,6 @@ interface NavbarProps {
   activeTab: TabKey;
   onSelectTab: (tab: TabKey) => void;
   terminalConfig: TerminalConfig | null;
-  vibedMode: string;
   solPrice?: number | null;
   solChange24h?: number | null;
   solanaWallet: string | null;
@@ -34,7 +32,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   onSelectTab,
   terminalConfig,
-  vibedMode,
   solPrice,
   solChange24h,
   solanaWallet,
@@ -51,12 +48,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   const accent = terminalConfig?.accent_color || '#22d39a';
   const brandName = terminalConfig?.name || 'DenPay';
 
-  const navItems: { key: TabKey; label: string; icon: React.ReactNode }[] = [
-    { key: 'overview', label: 'Autopilot OS', icon: <Cpu className="size-3.5" /> },
-    { key: 'terminal', label: 'Trade', icon: <CandlestickChart className="size-3.5" /> },
-    { key: 'bridge', label: 'Add Money', icon: <ArrowLeftRight className="size-3.5" /> },
-    { key: 'vault', label: 'Virtual Card', icon: <CreditCard className="size-3.5" /> },
-    { key: 'telemetry', label: 'Telemetry', icon: <Activity className="size-3.5" /> },
+  const primaryTabs: { key: TabKey; label: string; icon: React.ReactNode }[] = [
+    { key: 'overview', label: 'Overview', icon: <Layers className="size-4" /> },
+    { key: 'terminal', label: 'Trade', icon: <CandlestickChart className="size-4" /> },
+    { key: 'bridge', label: 'Fund', icon: <ArrowLeftRight className="size-4" /> },
+    { key: 'vault', label: 'Card', icon: <CreditCard className="size-4" /> },
   ];
 
   const handleConnect = async (adapter: SolanaWalletAdapter, withSiws: boolean) => {
@@ -74,105 +70,99 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-[#141c26] bg-[#07090d]/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          {/* Brand */}
+      <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#050507]/85 backdrop-blur-xl">
+        <div className="mx-auto flex h-15 max-w-[1280px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Minimalist Wordmark */}
           <button
             onClick={() => onSelectTab('overview')}
-            className="flex items-center gap-2.5 text-left"
+            className="flex shrink-0 items-center gap-2.5 text-left"
           >
-            {terminalConfig?.logo_url ? (
-              <img
-                src={terminalConfig.logo_url}
-                alt={brandName}
-                className="size-8 rounded-lg object-cover"
-              />
-            ) : (
-              <span
-                className="flex size-8 items-center justify-center rounded-lg text-sm font-black tracking-tight text-[#04110b] shadow-lg shadow-emerald-500/15"
-                style={{ backgroundColor: accent }}
-              >
-                D
-              </span>
-            )}
-            <div className="flex items-center gap-2">
-              <span className="text-[17px] font-bold tracking-tight text-white">
-                {brandName}
-              </span>
-              <span className="hidden rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300 sm:inline-flex">
-                {vibedMode === 'live' ? 'SOLANA LIVE' : 'SOLANA MAINNET'}
-              </span>
-            </div>
+            <span
+              className="flex size-7 items-center justify-center rounded-md text-xs font-extrabold text-[#050507]"
+              style={{ backgroundColor: accent }}
+            >
+              D
+            </span>
+            <span className="text-[15px] font-semibold tracking-tight text-[#f5f5f7]">
+              {brandName}
+            </span>
           </button>
 
-          {/* Center Minimalist Nav with Framer Motion Spring Magnetic Pill */}
-          <nav className="hidden items-center gap-1 rounded-xl border border-[#18212e] bg-[#0b0f16] p-1 lg:flex">
-            {navItems.map((item) => {
+          {/* Desktop 4 Focused Links */}
+          <nav className="hidden items-center gap-1 lg:flex">
+            {primaryTabs.map((item) => {
               const active = activeTab === item.key;
               return (
                 <button
                   key={item.key}
                   onClick={() => onSelectTab(item.key)}
-                  className={`relative flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition ${
-                    active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                  className={`relative rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition ${
+                    active ? 'text-white' : 'text-[#8e929b] hover:text-white'
                   }`}
                 >
                   {active && (
                     <motion.span
-                      layoutId="navActivePill"
-                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                      className="absolute inset-0 rounded-lg bg-[#16202e]"
+                      layoutId="navPill"
+                      transition={{ type: 'spring', stiffness: 450, damping: 34 }}
+                      className="absolute inset-0 rounded-lg bg-white/[0.08]"
                     />
                   )}
-                  <span className="relative z-10 flex items-center gap-1.5">
-                    <span style={active ? { color: accent } : undefined}>{item.icon}</span>
-                    {item.label}
-                  </span>
+                  <span className="relative z-10">{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Right Live Ticker & Wallet Pill */}
-          <div className="flex items-center gap-2.5">
+          {/* Right Utilities */}
+          <div className="flex shrink-0 items-center gap-2">
             {solPrice ? (
-              <div className="hidden items-center gap-2 rounded-full border border-[#1a2432] bg-[#0d1118] px-3 py-1.5 font-mono text-[11px] xl:flex">
-                <span className="text-slate-400">SOL</span>
-                <span className="font-semibold text-white">${solPrice.toFixed(2)}</span>
+              <span className="hidden items-center gap-1.5 font-mono text-[11px] text-[#8e929b] xl:inline-flex">
+                SOL <b className="text-white">${solPrice.toFixed(2)}</b>
                 {solChange24h !== null && solChange24h !== undefined && (
                   <span className={solChange24h >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                     {solChange24h >= 0 ? '+' : ''}
-                    {solChange24h.toFixed(2)}%
+                    {solChange24h.toFixed(1)}%
                   </span>
                 )}
-              </div>
+              </span>
             ) : null}
 
+            <button
+              onClick={() => onSelectTab('telemetry')}
+              title="System Status & Audit"
+              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition lg:inline-flex ${
+                activeTab === 'telemetry'
+                  ? 'border-white/20 bg-white/10 text-white'
+                  : 'border-white/[0.08] text-[#8e929b] hover:border-white/15 hover:text-white'
+              }`}
+            >
+              <span className="size-1.5 rounded-full bg-emerald-400" />
+              System
+            </button>
+
             {evmWallet ? (
-              <span className="hidden rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[11px] text-sky-300 md:inline-flex">
-                EVM {evmWallet.slice(0, 5)}…{evmWallet.slice(-4)}
+              <span className="hidden rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] text-slate-300 md:inline-flex">
+                {evmWallet.slice(0, 5)}…{evmWallet.slice(-4)}
               </span>
             ) : (
               <button
                 onClick={onConnectEvm}
-                className="hidden rounded-full border border-[#1e293b] bg-[#0d121a] px-3 py-1.5 text-[12px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white md:inline-flex"
+                className="hidden rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-[#8e929b] transition hover:border-white/20 hover:text-white md:inline-flex"
               >
-                + EVM
+                EVM
               </button>
             )}
 
             {solanaWallet ? (
-              <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-[#0d1714] px-3.5 py-1.5">
-                <span className="size-2 rounded-full bg-emerald-400" />
-                <span className="font-mono text-[12px] font-medium text-emerald-100">
+              <div className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5">
+                <span className="size-1.5 rounded-full bg-emerald-400" />
+                <span className="font-mono text-[12px] text-white">
                   {solanaWallet.slice(0, 4)}…{solanaWallet.slice(-4)}
                 </span>
-                {siwsAuthed && (
-                  <ShieldCheck className="size-3.5 text-emerald-400" />
-                )}
+                {siwsAuthed && <ShieldCheck className="size-3.5 text-emerald-400" />}
                 <button
                   onClick={onDisconnectSolana}
-                  className="ml-0.5 text-slate-400 hover:text-white"
+                  className="ml-0.5 text-[#8e929b] hover:text-white"
                   title="Disconnect"
                 >
                   <X className="size-3.5" />
@@ -181,98 +171,90 @@ export const Navbar: React.FC<NavbarProps> = ({
             ) : (
               <button
                 onClick={() => setModalOpen(true)}
-                className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-[#0d1614] px-4 py-1.5 text-[13px] font-semibold text-white transition hover:border-emerald-400/60 hover:bg-[#11211d]"
+                className="rounded-lg bg-[#f5f5f7] px-3.5 py-1.5 text-[12px] font-semibold text-[#050507] transition hover:bg-white"
               >
-                <span className="size-2 rounded-full" style={{ backgroundColor: accent }} />
-                <Wallet className="size-3.5 text-emerald-400" />
-                Connect Wallet
+                Connect
               </button>
             )}
           </div>
         </div>
+      </header>
 
-        {/* Mobile Nav */}
-        <div className="flex items-center gap-1 overflow-x-auto border-t border-[#121923] px-3 py-2 lg:hidden">
-          {navItems.map((item) => {
+      {/* Mobile iOS-Style Frosted Bottom Dock Bar (Zero horizontal clip on 390px!) */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-[#050507]/92 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden">
+        <div className="mx-auto grid max-w-md grid-cols-5 py-1.5">
+          {[
+            ...primaryTabs,
+            { key: 'telemetry' as TabKey, label: 'System', icon: <Activity className="size-4" /> },
+          ].map((item) => {
             const active = activeTab === item.key;
             return (
               <button
                 key={item.key}
                 onClick={() => onSelectTab(item.key)}
-                className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium ${
-                  active ? 'bg-[#151d28] text-white' : 'text-slate-400'
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[10px] font-medium transition ${
+                  active ? 'text-white' : 'text-[#737882]'
                 }`}
               >
                 <span style={active ? { color: accent } : undefined}>{item.icon}</span>
-                {item.label}
+                <span>{item.label}</span>
               </button>
             );
           })}
         </div>
-      </header>
+      </nav>
 
       {/* Solana Wallet Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
-          <div className="obsidian-card w-full max-w-md rounded-2xl p-6 shadow-2xl">
+          <div className="surface-panel w-full max-w-sm rounded-2xl p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-bold text-white">Connect Solana Wallet</h3>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Non-custodial signing for live swaps &amp; SIWS Vault security
-                </p>
-              </div>
+              <h3 className="text-base font-semibold text-white">Connect Solana Wallet</h3>
               <button
                 onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1 text-[#8e929b] hover:text-white"
               >
                 <X className="size-4" />
               </button>
             </div>
+            <p className="mt-1 text-xs text-[#8e929b]">
+              Non-custodial signing for live swaps and SIWS vault ownership.
+            </p>
 
             {walletErr && (
-              <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
                 {walletErr}
               </div>
             )}
 
-            <div className="mt-5 space-y-2.5">
+            <div className="mt-4 divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#050507]">
               {detectSolanaWallets().map((w) => (
-                <div
-                  key={w.id}
-                  className="flex items-center justify-between rounded-xl border border-[#1d2734] bg-[#0a0e14] p-3.5"
-                >
+                <div key={w.id} className="flex items-center justify-between px-3.5 py-3">
                   <div>
-                    <div className="text-sm font-semibold text-white">{w.name}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {w.installed ? 'Detected in browser' : 'Extension not installed'}
+                    <div className="text-xs font-semibold text-white">{w.name}</div>
+                    <div className="text-[11px] text-[#737882]">
+                      {w.installed ? 'Detected' : 'Not installed'}
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-1.5">
                     <button
                       disabled={!w.installed || connecting !== null}
                       onClick={() => handleConnect(w, false)}
-                      className="rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                      className="rounded-md border border-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/5 disabled:opacity-35"
                     >
-                      {connecting === w.id ? '...' : 'Connect'}
+                      Trade
                     </button>
                     <button
                       disabled={!w.installed || connecting !== null}
                       onClick={() => handleConnect(w, true)}
-                      className="rounded-lg px-3 py-1.5 text-xs font-bold text-[#04110b] disabled:opacity-40"
+                      className="rounded-md px-2.5 py-1 text-[11px] font-semibold text-[#050507] disabled:opacity-35"
                       style={{ backgroundColor: accent }}
                     >
-                      {connecting === w.id ? 'Signing...' : 'SIWS Sign-In'}
+                      SIWS
                     </button>
                   </div>
                 </div>
               ))}
-            </div>
-
-            <div className="mt-4 rounded-xl border border-[#18212d] bg-[#070a0f] p-3 text-[11px] text-slate-400">
-              Zero-Knowledge Demo active: you can inspect any Solana wallet, get live cross-chain
-              quotes, trade-probe live tokens, and test the Virtual Card Crash Shield with zero
-              login.
             </div>
           </div>
         </div>

@@ -1,13 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  History,
-  Sparkles,
-  Wifi,
-} from 'lucide-react';
+import { ArrowRight, Check, Clock, ExternalLink, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { apiRequest } from '../lib/api';
 import { sendEvmBridgeTransaction } from '../lib/wallets';
@@ -21,12 +13,12 @@ interface BridgeViewProps {
 }
 
 const DEFAULT_CHAINS = [
-  { chain_id: 8453, name: 'Base', short_name: 'Base' },
-  { chain_id: 42161, name: 'Arbitrum One', short_name: 'Arbitrum' },
-  { chain_id: 1, name: 'Ethereum', short_name: 'Ethereum' },
-  { chain_id: 10, name: 'Optimism', short_name: 'Optimism' },
-  { chain_id: 137, name: 'Polygon', short_name: 'Polygon' },
-  { chain_id: 56, name: 'BNB Chain', short_name: 'BNB Chain' },
+  { chain_id: 8453, name: 'Base' },
+  { chain_id: 42161, name: 'Arbitrum' },
+  { chain_id: 1, name: 'Ethereum' },
+  { chain_id: 10, name: 'Optimism' },
+  { chain_id: 137, name: 'Polygon' },
+  { chain_id: 56, name: 'BNB Chain' },
 ];
 
 export const BridgeView: React.FC<BridgeViewProps> = ({
@@ -104,7 +96,7 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
         setExactTarget(null);
       }
     } catch (e: any) {
-      setErr(e.message || 'Failed to fetch cross-chain quotes');
+      setErr(e.message || 'Failed to quote routes');
     } finally {
       setLoading(false);
     }
@@ -115,14 +107,12 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
     try {
       if (!evmWallet) await onConnectEvm();
       if (!route?.tx_request?.to) {
-        throw new Error(
-          'Connect an EVM wallet with USDC balance or use the Solana Pay QR / Sandbox Settlement button.'
-        );
+        throw new Error('Use Solana Pay QR or Sandbox Settlement for test mode.');
       }
       const hash = await sendEvmBridgeTransaction(sourceChainId, route.tx_request);
       setTxHash(hash);
     } catch (e: any) {
-      setErr(e.message || 'EVM transaction failed');
+      setErr(e.message || 'EVM bridge failed');
     }
   };
 
@@ -132,7 +122,7 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
     setErr(null);
     try {
       await apiRequest(`/api/sandbox/payments/${rampPayment.id}/pay`, { method: 'POST' });
-      setSettledMsg(`Funded! Virtual card settled via Vibed payment ${rampPayment.id}.`);
+      setSettledMsg(`Funded! Payment ${rampPayment.id} settled.`);
       onCardSettled();
     } catch (e: any) {
       setErr(e.message);
@@ -149,39 +139,38 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
     `https://denpay.rbexp.com/?fund=${amountUsd}&chain=${sourceChainId}`;
 
   return (
-    <div className="mx-auto max-w-[1040px] space-y-6 py-2">
-      {/* Centered Stripe-Like Zero-Knowledge Header (Mockup #4) */}
+    <div className="mx-auto max-w-[960px] space-y-8 pt-2">
       <div className="text-center">
-        <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-          Fund Your Virtual Card from Any Network
+        <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white sm:text-3xl">
+          Fund your virtual card from any network
         </h1>
-        <p className="mt-2 text-sm text-slate-400">
-          Automatic best route into Solana — no manual bridging required.
+        <p className="mt-1.5 text-xs text-[#8e929b] sm:text-sm">
+          Automatic best route into Solana USDC across Relay, LI.FI, and deBridge.
         </p>
       </div>
 
-      {/* Main Centered 2-Column Checkout Card (Pixel-Faithful to Mockup #4) */}
-      <div className="obsidian-card rounded-3xl p-6 shadow-2xl sm:p-8">
+      {/* Zero-Overflow Stripe-Grade Centered Card */}
+      <div className="surface-panel rounded-2xl p-4 sm:p-8">
         <div className="grid gap-8 lg:grid-cols-12">
-          {/* LEFT SIDE: Network Chips + Large Amount + Best Route Auto-Selected */}
-          <div className="space-y-5 lg:col-span-6">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Source Network
+          {/* Left Side */}
+          <div className="min-w-0 space-y-5 lg:col-span-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-[#737882]">
+                Source network
               </span>
-              <div className="flex rounded-lg border border-[#1d2734] bg-[#070a0f] p-0.5 text-[11px]">
+              <div className="flex rounded-lg border border-white/[0.08] bg-[#050507] p-0.5 text-[11px]">
                 <button
                   onClick={() => setMode('card_ramp')}
-                  className={`rounded-md px-2.5 py-1 font-semibold ${
-                    mode === 'card_ramp' ? 'bg-[#172130] text-emerald-300' : 'text-slate-400'
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    mode === 'card_ramp' ? 'bg-white/12 text-white' : 'text-[#737882]'
                   }`}
                 >
                   Virtual Card
                 </button>
                 <button
                   onClick={() => setMode('wallet')}
-                  className={`rounded-md px-2.5 py-1 font-semibold ${
-                    mode === 'wallet' ? 'bg-[#172130] text-sky-300' : 'text-slate-400'
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    mode === 'wallet' ? 'bg-white/12 text-white' : 'text-[#737882]'
                   }`}
                 >
                   Solana Wallet
@@ -189,17 +178,17 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {chains.map((c) => {
                 const active = sourceChainId === c.chain_id;
                 return (
                   <button
                     key={c.chain_id}
                     onClick={() => setSourceChainId(c.chain_id)}
-                    className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition ${
+                    className={`truncate rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
                       active
-                        ? 'border-emerald-400/70 bg-emerald-500/12 text-white shadow-sm shadow-emerald-500/10'
-                        : 'border-[#1d2734] bg-[#080c12] text-slate-300 hover:border-slate-600'
+                        ? 'border-emerald-400/60 bg-emerald-500/10 text-white'
+                        : 'border-white/[0.08] bg-[#050507] text-[#8e929b] hover:border-white/20 hover:text-white'
                     }`}
                   >
                     {c.name.replace(' One', '')}
@@ -208,30 +197,31 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
               })}
             </div>
 
-            <div>
-              <label className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="min-w-0">
+              <label className="font-mono text-[11px] uppercase tracking-wider text-[#737882]">
                 Amount
               </label>
-              <div className="mt-2 flex items-center justify-between rounded-xl border border-[#1f2a38] bg-[#070a0f] px-4 py-3">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-2xl font-bold text-slate-400">$</span>
+              <div className="mt-2 flex min-w-0 items-center justify-between gap-2 rounded-lg border border-white/[0.1] bg-[#050507] px-3.5 py-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="font-mono text-xl text-[#737882]">$</span>
                   <input
                     type="number"
                     value={amountUsd}
                     onChange={(e) => setAmountUsd(e.target.value)}
-                    className="w-36 bg-transparent font-mono text-2xl font-bold text-white focus:outline-none"
+                    className="w-full min-w-0 bg-transparent font-mono text-2xl font-semibold text-white focus:outline-none"
                   />
                 </div>
-                <span className="rounded-lg bg-[#141c27] px-2.5 py-1 font-mono text-xs font-semibold text-slate-300">
+                <span className="shrink-0 rounded bg-white/[0.08] px-2 py-0.5 font-mono text-[11px] text-[#c4c9d2]">
                   USD
                 </span>
               </div>
-              <div className="mt-2 flex gap-2">
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {[25, 50, 100, 250].map((v) => (
                   <button
                     key={v}
                     onClick={() => setAmountUsd(String(v))}
-                    className="rounded-lg border border-[#1c2635] bg-[#0a0f16] px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-emerald-500/40 hover:text-white"
+                    className="rounded-md border border-white/[0.08] px-2.5 py-1 font-mono text-[11px] text-[#8e929b] hover:text-white"
                   >
                     ${v}
                   </button>
@@ -240,30 +230,30 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
                   <select
                     value={cardType}
                     onChange={(e) => setCardType(e.target.value as any)}
-                    className="ml-auto rounded-lg border border-[#1c2635] bg-[#0a0f16] px-2 py-1 text-[11px] text-slate-300"
+                    className="w-full rounded-md border border-white/[0.08] bg-[#050507] px-2.5 py-1.5 text-[11px] text-[#c4c9d2] sm:ml-auto sm:w-auto"
                   >
                     <option value="online">Online Card ($10.05)</option>
-                    <option value="standard">Apple/Google Pay ($20.10)</option>
+                    <option value="standard">Apple / Google Pay ($20.10)</option>
                   </select>
                 )}
               </div>
             </div>
 
-            {/* Auto-Selected Best Route Pill + Secondary Comparison Rows */}
             <div className="space-y-2">
-              <div className="rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 font-semibold text-emerald-200">
-                    <Sparkles className="size-3.5 text-emerald-400" />
-                    {bestRoute
-                      ? `Best Route Auto-Selected · ${bestRoute.provider} · $${bestRoute.total_fee_usd} fee · ~${bestRoute.eta_seconds}s`
-                      : 'Click "Find Best Route" to compare live Relay, LI.FI & deBridge quotes'}
-                  </span>
-                </div>
-                {bestRoute && (
-                  <div className="mt-1 font-mono text-[11px] text-emerald-300/90">
-                    Solana USDC Delivered: ${bestRoute.expected_usdc_out} · Efficiency{' '}
-                    {bestRoute.efficiency_score}/100 ({bestRoute.latency_ms}ms)
+              <div className="rounded-lg border border-white/[0.1] bg-white/[0.03] px-3.5 py-3 text-xs">
+                {bestRoute ? (
+                  <div>
+                    <div className="font-medium text-white">
+                      Best route: <span className="text-emerald-400">{bestRoute.provider}</span> · $
+                      {bestRoute.total_fee_usd} fee · ~{bestRoute.eta_seconds}s
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[#8e929b]">
+                      Delivers ${bestRoute.expected_usdc_out} Solana USDC ({bestRoute.latency_ms}ms)
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[#8e929b]">
+                    Select network and amount to quote Relay, LI.FI, and deBridge live.
                   </div>
                 )}
               </div>
@@ -271,13 +261,12 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
               {secondaryRoutes.map((r, idx) => (
                 <div
                   key={r.provider + idx}
-                  className="flex items-center justify-between rounded-xl border border-[#192330] bg-[#080c12] px-4 py-2.5 font-mono text-[11px] text-slate-400"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#050507] px-3.5 py-2 font-mono text-[11px] text-[#737882]"
                 >
-                  <span>
-                    {r.provider} · <b className="text-slate-200">${r.expected_usdc_out} USDC</b> ·
-                    fee ${r.total_fee_usd}
+                  <span className="truncate">
+                    {r.provider} · ${r.expected_usdc_out}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded bg-[#141c27] px-2 py-0.5 text-[10px]">
+                  <span className="inline-flex shrink-0 items-center gap-1">
                     <Clock className="size-3" />~{r.eta_seconds}s
                   </span>
                 </div>
@@ -285,56 +274,52 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
             </div>
 
             {err && (
-              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
                 {err}
               </div>
             )}
           </div>
 
-          {/* RIGHT SIDE: Matte Virtual Card Preview + Exact Breakdown + White QR + Emerald CTA */}
-          <div className="flex flex-col justify-between space-y-5 border-t border-[#18212d] pt-6 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
-            {/* Sleek Matte-Black DenPay VIRTUAL Card Preview */}
-            <div className="titanium-card mx-auto w-full max-w-[320px] rounded-2xl border border-white/10 p-5">
+          {/* Right Side */}
+          <div className="flex min-w-0 flex-col justify-between space-y-5 border-t border-white/[0.07] pt-6 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+            <div className="titanium-card mx-auto w-full max-w-[300px] rounded-xl border border-white/10 p-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span
-                    className="flex size-5 items-center justify-center rounded text-[10px] font-black text-[#04110b]"
+                    className="flex size-5 items-center justify-center rounded text-[10px] font-extrabold text-[#050507]"
                     style={{ backgroundColor: accent }}
                   >
                     D
                   </span>
-                  <span className="text-sm font-bold text-white">DenPay</span>
+                  <span className="text-xs font-semibold text-white">DenPay</span>
                 </div>
-                <span className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[9px] font-bold tracking-wider text-emerald-300">
+                <span className="rounded border border-white/15 px-1.5 py-0.5 font-mono text-[9px] text-[#c4c9d2]">
                   VIRTUAL
                 </span>
               </div>
-              <div className="mt-6 flex items-center justify-between">
-                <div className="h-7 w-10 rounded-md bg-gradient-to-br from-slate-300 to-slate-500 opacity-85" />
-                <Wifi className="size-4 rotate-90 text-slate-400" />
+              <div className="mt-5 flex items-center justify-between">
+                <div className="h-6 w-9 rounded bg-gradient-to-br from-slate-300 to-slate-500 opacity-85" />
+                <Wifi className="size-3.5 rotate-90 text-[#8e929b]" />
               </div>
-              <div className="mt-6 font-mono text-xs tracking-widest text-slate-300">
+              <div className="mt-5 font-mono text-[11px] tracking-widest text-[#c4c9d2]">
                 •••• &nbsp;•••• &nbsp;•••• &nbsp;4829
               </div>
             </div>
 
-            <div className="flex items-center justify-between border-y border-[#18212d] py-3 text-xs">
-              <span className="font-mono font-bold text-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-white/[0.07] py-3 font-mono text-xs">
+              <span className="font-semibold text-white">
                 ${Number(amountUsd || 0).toFixed(2)} loaded
               </span>
-              <span className="font-mono text-slate-400">
-                {exactTarget
-                  ? `Bridge Target: $${exactTarget} (+0.35% safe)`
-                  : `Funding amount: $${Number(amountUsd || 0).toFixed(2)}`}
+              <span className="text-[#737882]">
+                {exactTarget ? `Target $${exactTarget} (+0.35%)` : 'No hidden FX spread'}
               </span>
             </div>
 
-            {/* Crisp White QR Code Box */}
-            <div className="flex flex-col items-center">
-              <div className="rounded-2xl bg-white p-3.5 shadow-lg">
-                <QRCodeSVG value={qrValue} size={126} />
-                <div className="mt-1.5 text-center text-[10px] font-semibold text-slate-700">
-                  {rampPayment ? 'Scan with Solana Pay' : 'Preview QR · Generate to lock'}
+            <div className="flex justify-center">
+              <div className="rounded-xl bg-white p-3">
+                <QRCodeSVG value={qrValue} size={116} />
+                <div className="mt-1 text-center text-[10px] font-medium text-slate-600">
+                  {rampPayment ? 'Solana Pay' : 'Scan to pay'}
                 </div>
               </div>
             </div>
@@ -343,13 +328,13 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
               <button
                 onClick={fetchRoutes}
                 disabled={loading}
-                className="w-full rounded-xl py-3.5 text-sm font-bold text-[#04110b] transition hover:opacity-90 disabled:opacity-50"
+                className="w-full rounded-lg py-3 text-xs font-semibold text-[#050507] transition hover:opacity-90 disabled:opacity-40"
                 style={{ backgroundColor: accent }}
               >
                 {loading
-                  ? 'Querying Relay, LI.FI & deBridge...'
+                  ? 'Quoting Relay, LI.FI & deBridge...'
                   : rampPayment
-                  ? 'Refresh Live Routes & Checkout'
+                  ? 'Refresh Live Routes'
                   : 'Fund Virtual Card'}
               </button>
 
@@ -358,16 +343,16 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
                   <button
                     onClick={handleSandboxSettle}
                     disabled={settling}
-                    className="flex-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                    className="flex-1 rounded-lg bg-[#f5f5f7] py-2 text-xs font-semibold text-[#050507]"
                   >
-                    {settling ? 'Settling...' : '⚡ Simulate Instant Pay (Sandbox)'}
+                    {settling ? 'Settling...' : 'Simulate Instant Pay'}
                   </button>
                   {bestRoute && (
                     <button
                       onClick={() => handleExecuteEvm(bestRoute)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/20"
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-xs text-white"
                     >
-                      Sign EVM <ArrowRight className="size-3.5" />
+                      Sign EVM <ArrowRight className="size-3" />
                     </button>
                   )}
                   {rampPayment.checkout_url && (
@@ -375,23 +360,23 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
                       href={rampPayment.checkout_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#243244] px-3 py-2 text-xs text-slate-300 hover:text-white"
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-3 py-2 text-xs text-[#8e929b] hover:text-white"
                     >
-                      Checkout <ExternalLink className="size-3" />
+                      Link <ExternalLink className="size-3" />
                     </a>
                   )}
                 </div>
               )}
 
               {settledMsg && (
-                <div className="flex items-center gap-2 rounded-xl bg-emerald-500/15 p-3 text-xs font-medium text-emerald-200">
-                  <CheckCircle2 className="size-4 shrink-0" />
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200">
+                  <Check className="size-3.5 shrink-0" />
                   {settledMsg}
                 </div>
               )}
               {txHash && (
-                <div className="rounded-xl bg-sky-500/15 p-3 font-mono text-xs text-sky-200 break-all">
-                  EVM TX Hash: {txHash}
+                <div className="rounded-lg border border-white/15 p-2.5 font-mono text-[11px] text-white break-all">
+                  TX: {txHash}
                 </div>
               )}
             </div>
@@ -399,52 +384,29 @@ export const BridgeView: React.FC<BridgeViewProps> = ({
         </div>
       </div>
 
-      {/* Cross-Chain Intent History Table */}
-      <div className="obsidian-card rounded-2xl p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-white">
-            <History className="size-4 text-emerald-400" />
-            Recent Cross-Chain Bridge Intents ({intents.length})
+      {/* Recent Intents (Only renders table when non-empty to avoid dead empty boxes!) */}
+      {intents.length > 0 && (
+        <div className="surface-panel rounded-xl p-5">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#8e929b]">
+            Recent cross-chain intents ({intents.length})
           </h2>
-        </div>
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-left font-mono text-xs">
-            <thead className="border-b border-[#18212d] text-[10px] uppercase text-slate-500">
-              <tr>
-                <th className="pb-2">Origin</th>
-                <th className="pb-2">Solver</th>
-                <th className="pb-2">Output Solana</th>
-                <th className="pb-2">ETA</th>
-                <th className="pb-2">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#131b26]">
-              {intents.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-5 text-center text-slate-500">
-                    No cross-chain intents recorded yet. Click "Fund Virtual Card" above to route
-                    from any EVM network onto Solana.
-                  </td>
-                </tr>
-              ) : (
-                intents.map((it) => (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left font-mono text-xs">
+              <tbody className="divide-y divide-white/[0.06]">
+                {intents.map((it) => (
                   <tr key={it.id}>
-                    <td className="py-2.5 text-slate-200">{it.source_chain_name}</td>
-                    <td className="py-2.5 text-emerald-300">{it.provider}</td>
-                    <td className="py-2.5 text-white">${Number(it.expected_usdc_out).toFixed(2)} USDC</td>
-                    <td className="py-2.5 text-slate-400">~{it.eta_seconds}s</td>
-                    <td className="py-2.5">
-                      <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] uppercase text-emerald-300">
-                        {it.status}
-                      </span>
-                    </td>
+                    <td className="py-2.5 text-white">{it.source_chain_name}</td>
+                    <td className="py-2.5 text-emerald-400">{it.provider}</td>
+                    <td className="py-2.5 text-white">${Number(it.expected_usdc_out).toFixed(2)}</td>
+                    <td className="py-2.5 text-[#737882]">~{it.eta_seconds}s</td>
+                    <td className="py-2.5 text-right uppercase text-[#8e929b]">{it.status}</td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

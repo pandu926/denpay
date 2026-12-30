@@ -11,6 +11,7 @@ EnvironmentFile=/root/vibed/.env
 ExecStart=/root/vibed/backend/target/release/denpay-server
 Restart=always
 RestartSec=3
+TimeoutStopSec=5
 LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true

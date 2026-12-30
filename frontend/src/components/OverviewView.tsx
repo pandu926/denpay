@@ -338,7 +338,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <span className="text-xs text-slate-400">Virtual</span>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[10px] font-semibold text-slate-300">
-                    <span> Pay</span>
+                    <span>Apple Pay</span>
+                    <span>·</span>
                     <span>G Pay</span>
                   </div>
                 </div>

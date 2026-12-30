@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Navbar, TabKey } from './components/Navbar';
-import { OverviewView } from './components/OverviewView';
+import { AutopilotOSView } from './components/AutopilotOSView';
 import { TerminalView } from './components/TerminalView';
 import { BridgeView } from './components/BridgeView';
 import { VaultView } from './components/VaultView';
@@ -155,54 +156,64 @@ export function App() {
       />
 
       <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
-        {activeTab === 'overview' && (
-          <OverviewView
-            accent={accent}
-            vaultData={vaultData}
-            cards={cards}
-            telemetryEvents={telemetryEvents}
-            onRefreshAll={refreshAll}
-            onNavigate={setActiveTab}
-          />
-        )}
-        {activeTab === 'terminal' && (
-          <TerminalView
-            client={terminalClient}
-            terminalConfig={terminalConfig}
-            solanaWallet={solanaWallet}
-            solanaProvider={solanaProvider}
-            onRequireWallet={() => alert('Click "Connect Wallet" in the top right to trade.')}
-            onHarvestCreated={() => refreshAll()}
-          />
-        )}
-        {activeTab === 'bridge' && (
-          <BridgeView
-            accent={accent}
-            evmWallet={evmWallet}
-            solanaWallet={solanaWallet}
-            onConnectEvm={handleConnectEvm}
-            onCardSettled={() => {
-              refreshAll();
-              setActiveTab('vault');
-            }}
-          />
-        )}
-        {activeTab === 'vault' && (
-          <VaultView
-            accent={accent}
-            vaultData={vaultData}
-            cards={cards}
-            dcaData={dcaData}
-            botUsername={publicConfig?.telegram_bot_username || 'Nyawitskw_bot'}
-            terminalClient={terminalClient}
-            solanaWallet={solanaWallet}
-            solanaProvider={solanaProvider}
-            onRefreshAll={refreshAll}
-          />
-        )}
-        {activeTab === 'telemetry' && (
-          <TelemetryView telemetryEvents={telemetryEvents} publicConfig={publicConfig} />
-        )}
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.24, ease: 'easeOut' }}
+          >
+            {activeTab === 'overview' && (
+              <AutopilotOSView
+                accent={accent}
+                vaultData={vaultData}
+                cards={cards}
+                telemetryEvents={telemetryEvents}
+                onRefreshAll={refreshAll}
+                onNavigate={setActiveTab}
+              />
+            )}
+            {activeTab === 'terminal' && (
+              <TerminalView
+                client={terminalClient}
+                terminalConfig={terminalConfig}
+                solanaWallet={solanaWallet}
+                solanaProvider={solanaProvider}
+                onRequireWallet={() => alert('Click "Connect Wallet" in the top right to trade.')}
+                onHarvestCreated={() => refreshAll()}
+              />
+            )}
+            {activeTab === 'bridge' && (
+              <BridgeView
+                accent={accent}
+                evmWallet={evmWallet}
+                solanaWallet={solanaWallet}
+                onConnectEvm={handleConnectEvm}
+                onCardSettled={() => {
+                  refreshAll();
+                  setActiveTab('vault');
+                }}
+              />
+            )}
+            {activeTab === 'vault' && (
+              <VaultView
+                accent={accent}
+                vaultData={vaultData}
+                cards={cards}
+                dcaData={dcaData}
+                botUsername={publicConfig?.telegram_bot_username || 'Nyawitskw_bot'}
+                terminalClient={terminalClient}
+                solanaWallet={solanaWallet}
+                solanaProvider={solanaProvider}
+                onRefreshAll={refreshAll}
+              />
+            )}
+            {activeTab === 'telemetry' && (
+              <TelemetryView telemetryEvents={telemetryEvents} publicConfig={publicConfig} />
+            )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       <footer className="mt-12 border-t border-[#141c26] py-6 text-xs text-slate-500">

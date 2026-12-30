@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Activity,
   ArrowLeftRight,
   CandlestickChart,
   CreditCard,
-  Home,
+  Cpu,
   ShieldCheck,
   Wallet,
   X,
@@ -51,7 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const brandName = terminalConfig?.name || 'DenPay';
 
   const navItems: { key: TabKey; label: string; icon: React.ReactNode }[] = [
-    { key: 'overview', label: 'Home', icon: <Home className="size-3.5" /> },
+    { key: 'overview', label: 'Autopilot OS', icon: <Cpu className="size-3.5" /> },
     { key: 'terminal', label: 'Trade', icon: <CandlestickChart className="size-3.5" /> },
     { key: 'bridge', label: 'Add Money', icon: <ArrowLeftRight className="size-3.5" /> },
     { key: 'vault', label: 'Virtual Card', icon: <CreditCard className="size-3.5" /> },
@@ -104,22 +105,29 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </button>
 
-          {/* Center Minimalist Nav */}
-          <nav className="hidden items-center gap-1 lg:flex">
+          {/* Center Minimalist Nav with Framer Motion Spring Magnetic Pill */}
+          <nav className="hidden items-center gap-1 rounded-xl border border-[#18212e] bg-[#0b0f16] p-1 lg:flex">
             {navItems.map((item) => {
               const active = activeTab === item.key;
               return (
                 <button
                   key={item.key}
                   onClick={() => onSelectTab(item.key)}
-                  className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[13px] font-medium transition ${
-                    active
-                      ? 'bg-[#141b25] text-white'
-                      : 'text-slate-400 hover:bg-[#0e131b] hover:text-slate-200'
+                  className={`relative flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition ${
+                    active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <span style={active ? { color: accent } : undefined}>{item.icon}</span>
-                  {item.label}
+                  {active && (
+                    <motion.span
+                      layoutId="navActivePill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 rounded-lg bg-[#16202e]"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1.5">
+                    <span style={active ? { color: accent } : undefined}>{item.icon}</span>
+                    {item.label}
+                  </span>
                 </button>
               );
             })}

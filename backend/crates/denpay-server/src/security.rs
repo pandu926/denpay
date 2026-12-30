@@ -54,6 +54,7 @@ pub fn sign_telegram_link_token(secret: &str, user_id: &str, exp_unix: i64) -> S
 }
 
 /// Verifies a signed Telegram binding token and returns user_id if valid & unexpired.
+#[allow(dead_code)]
 pub fn verify_telegram_link_token(secret: &str, token: &str, now_unix: i64) -> Option<String> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {

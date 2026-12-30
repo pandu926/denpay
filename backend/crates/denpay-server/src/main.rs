@@ -24,7 +24,8 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use crate::config::AppConfig;
 use crate::security::SlidingWindowLimiter;
 use crate::services::{
-    bridge::BridgeAggregator, solana::SolanaRpcClient, telegram::TelegramClient, vibed::VibedClient,
+    bridge::BridgeAggregator, solana::SolanaRpcClient, telegram::TelegramClient,
+    terminal_intel::VibedTerminalServerClient, vibed::VibedClient,
 };
 use crate::state::AppState;
 
@@ -59,6 +60,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.active_vibed_key().clone(),
         cfg.is_live_mode(),
     ));
+    let terminal_intel = Arc::new(VibedTerminalServerClient::new(
+        cfg.vibed_base_url.clone(),
+        cfg.vibed_terminal_key.clone(),
+    ));
     let bridge = Arc::new(BridgeAggregator::new());
     let solana = Arc::new(SolanaRpcClient::new(
         cfg.solana_rpc_primary.clone(),
@@ -69,10 +74,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limiter = Arc::new(SlidingWindowLimiter::new());
     let (telemetry_tx, _) = broadcast::channel(256);
 
+    // Ensure Telegram webhook is registered when running in production with public HTTPS URL
+    if cfg.app_url.starts_with("https://") && telegram.is_configured() {
+        let tg = telegram.clone();
+        let url = format!("{}/webhooks/telegram", cfg.app_url.trim_end_matches('/'));
+        let sec = cfg.telegram_webhook_secret.expose().to_string();
+        tokio::spawn(async move {
+            if let Err(e) = tg.set_webhook(&url, &sec).await {
+                tracing::warn!(error = %e, "telegram_set_webhook_failed");
+            }
+        });
+    }
+
     let state = AppState {
         config: cfg.clone(),
         db,
         vibed,
+        terminal_intel,
         bridge,
         solana,
         telegram,
@@ -81,7 +99,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         card_issuance_paused: Arc::new(AtomicBool::new(cfg.card_issuance_paused)),
     };
 
-    // Spawn durable background workers
     workers::spawn_background_workers(state.clone());
 
     let dist_dir = PathBuf::from(&cfg.frontend_dist_dir);

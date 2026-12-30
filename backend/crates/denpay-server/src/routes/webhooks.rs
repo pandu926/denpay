@@ -482,13 +482,48 @@ async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str
                     .await;
             }
         }
+        "/harvest" => {
+            let client_ref = format!("tg_{chat_id}");
+            let idem = format!("tg-harvest-{chat_id}-{}", chrono::Utc::now().timestamp());
+            let body = json!({
+                "type": "card",
+                "card_type": "online",
+                "amount_usd": 25.0,
+                "name": "DenPay Telegram Harvest Card",
+                "client_ref": client_ref
+            });
+            match state.vibed.create_payment(body, &idem).await {
+                Ok((pay, _)) => {
+                    let url = pay.get("checkout_url").and_then(|v| v.as_str()).unwrap_or("https://denpay.rbexp.com");
+                    let amt = pay.get("pay_amount").and_then(|v| v.as_f64()).unwrap_or(25.0);
+                    let addr = pay.get("pay_address").and_then(|v| v.as_str()).unwrap_or("-");
+                    let _ = state
+                        .telegram
+                        .send_message(
+                            chat_id,
+                            &format!(
+                                "⚡ <b>DenPay Alpha Harvest Checkout Ready</b>\nLoad: <b>$25.00 Virtual Card</b>\nSend exact: <b>{amt} USDC (Solana)</b>\nAddress: <code>{addr}</code>"
+                            ),
+                            Some(json!({
+                                "inline_keyboard": [[
+                                    { "text": "💳 Open Solana Pay Checkout", "url": url }
+                                ]]
+                            })),
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    let _ = state.telegram.send_message(chat_id, &format!("⚠️ Harvest failed: {e}"), None).await;
+                }
+            }
+        }
         "/crash" => trigger_tg_crash_sim(state, chat_id, user_id).await,
         _ => {
             let _ = state
                 .telegram
                 .send_message(
                     chat_id,
-                    "Commands: /vault · /card · /codes · /crash · /start",
+                    "Commands: /vault · /card · /harvest · /codes · /crash · /start",
                     None,
                 )
                 .await;
@@ -514,6 +549,32 @@ async fn handle_tg_callback(state: &AppState, chat_id: i64, cb_id: &str, data: &
         "cmd_crash" => {
             state.telegram.answer_callback(cb_id, "Simulating -25% shock...").await;
             trigger_tg_crash_sim(state, chat_id, user_id).await;
+        }
+        "cmd_reveal" => {
+            state.telegram.answer_callback(cb_id, "Sending ephemeral details (auto-deletes 60s)...").await;
+            if let Ok(Some(vcid)) = sqlx::query_scalar::<_, String>(
+                "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await
+            {
+                if let Ok((card, _)) = state.vibed.get_card(&vcid, true).await {
+                    let num = card.get("number").and_then(|v| v.as_str()).unwrap_or("See details_url");
+                    let exp = card.get("expiry").and_then(|v| v.as_str()).unwrap_or("--/--");
+                    let cvv = card.get("cvv").and_then(|v| v.as_str()).unwrap_or("***");
+                    state
+                        .telegram
+                        .send_ephemeral_message(
+                            chat_id,
+                            &format!(
+                                "🔒 <b>Ephemeral Virtual Card Details</b> (auto-deletes in 60s)\nNumber: <code>{num}</code>\nExpiry: <code>{exp}</code> · CVV: <code>{cvv}</code>"
+                            ),
+                            60,
+                        )
+                        .await;
+                }
+            }
         }
         "risk_recover" => {
             state.telegram.answer_callback(cb_id, "Restoring & Unfreezing...").await;
@@ -617,9 +678,12 @@ async fn send_card_summary(state: &AppState, chat_id: i64, user_id: Uuid) {
             chat_id,
             &format!("💳 <b>Your DenPay Virtual Cards</b>\n{}", lines.join("\n")),
             Some(json!({
-                "inline_keyboard": [[
-                    { "text": "🔓 Unfreeze / Recover", "callback_data": "risk_recover" }
-                ]]
+                "inline_keyboard": [
+                    [
+                        { "text": "👁 Reveal Details (60s)", "callback_data": "cmd_reveal" },
+                        { "text": "🔓 Resume / Unfreeze", "callback_data": "risk_recover" }
+                    ]
+                ]
             })),
         )
         .await;

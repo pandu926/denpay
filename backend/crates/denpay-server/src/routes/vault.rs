@@ -19,17 +19,47 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::routes::auth::resolve_user;
+use crate::services::solana::{SOL_WRAPPED_MINT, SOLANA_USDC_MINT};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/vault", get(get_vault))
         .route("/api/vault/config", put(update_vault_config))
+        .route("/api/vault/sync-wallet", post(sync_wallet_portfolio))
         .route("/api/vault/simulate-crash", post(simulate_market_shock))
         .route("/api/vault/recover", post(confirm_recovery))
         .route("/api/vault/harvest", post(harvest_alpha_to_card))
         .route("/api/vault/dca", get(get_dca_queue))
         .route("/api/vault/dca/execute", post(mark_dca_executed))
+}
+
+fn build_yield_projections(principal_usd: Decimal) -> Value {
+    let monthly = |apy: Decimal| -> Decimal { (principal_usd * apy / dec!(12)).round_dp(2) };
+    let daily = |apy: Decimal| -> Decimal { (principal_usd * apy / dec!(365)).round_dp(2) };
+    json!([
+        {
+            "strategy": "JitoSOL Liquid Staking",
+            "apy_pct": 7.5,
+            "monthly_card_spend_usd": monthly(dec!(0.075)),
+            "daily_card_spend_usd": daily(dec!(0.075)),
+            "risk_tier": "Conservative"
+        },
+        {
+            "strategy": "Kamino USDC Multiply",
+            "apy_pct": 10.5,
+            "monthly_card_spend_usd": monthly(dec!(0.105)),
+            "daily_card_spend_usd": daily(dec!(0.105)),
+            "risk_tier": "Balanced"
+        },
+        {
+            "strategy": "Drift Delta-Neutral Perp Vault",
+            "apy_pct": 14.0,
+            "monthly_card_spend_usd": monthly(dec!(0.14)),
+            "daily_card_spend_usd": daily(dec!(0.14)),
+            "risk_tier": "Active Alpha"
+        }
+    ])
 }
 
 async fn get_vault(
@@ -76,14 +106,25 @@ async fn get_vault(
         Decimal::ZERO
     };
 
+    // Fetch live SOL OHLCV realized volatility from Vibed Terminal API!
+    let live_market = state.terminal_intel.analyze_token_risk(SOL_WRAPPED_MINT).await.ok();
+    let live_vol = live_market
+        .as_ref()
+        .map(|m| m.realized_volatility_pct)
+        .unwrap_or(dec!(0.15));
+    let holder_pen = live_market
+        .as_ref()
+        .map(|m| m.holder_penalty_pct)
+        .unwrap_or(Decimal::ZERO);
+
     let shield = compute_principal_shield(&PrincipalShieldInput {
         portfolio_equity_usd: equity,
         principal_floor_usd: principal_floor,
         safety_buffer_pct: safety_buffer,
         harvest_split_to_card_pct: harvest_split,
         available_card_usdc: card_bal,
-        volatility_pct: dec!(0.18),
-        holder_concentration_penalty: dec!(0.02),
+        volatility_pct: live_vol,
+        holder_concentration_penalty: holder_pen,
         drawdown_pct: drawdown,
     });
 
@@ -105,7 +146,7 @@ async fn get_vault(
 
     let risk_logs = sqlx::query(
         "SELECT id, action_type, previous_state, new_state, drawdown_pct, reason, vibed_api_called, created_at
-         FROM risk_actions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 12",
+         FROM risk_actions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 15",
     )
     .bind(user.id)
     .fetch_all(&state.db)
@@ -146,10 +187,156 @@ async fn get_vault(
             "drawdown_pct": drawdown
         },
         "shield": shield,
+        "live_market_telemetry": live_market,
+        "yield_projections": build_yield_projections(principal_floor.max(equity)),
         "dca_accumulated_usd": dca_accrued,
         "dca_ready_to_execute": dca_accrued >= dec!(1.00),
         "recovery_credit_usd": recovery_credit,
         "risk_actions": logs_json
+    })))
+}
+
+#[derive(Deserialize)]
+struct SyncWalletReq {
+    wallet_address: String,
+    apply_to_vault: Option<bool>,
+}
+
+/// Real On-Chain Portfolio Sync: reads SOL + ALL SPL tokens from Alchemy Solana Mainnet RPC,
+/// prices them live via Vibed Terminal API, calculates REAL 1h OHLCV realized volatility &
+/// top-10 holder concentration risk via denpay-core, and returns Never-Sell Safe-Spend metrics!
+async fn sync_wallet_portfolio(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<SyncWalletReq>,
+) -> Result<Json<Value>, AppError> {
+    let user = resolve_user(&state, &jar, &headers).await?;
+    let wallet = req.wallet_address.trim();
+    if wallet.len() < 32 || wallet.len() > 48 {
+        return Err(AppError::BadRequest("Invalid Solana wallet address".into()));
+    }
+
+    let snap = state
+        .solana
+        .get_wallet_snapshot(wallet)
+        .await
+        .map_err(AppError::Internal)?;
+
+    let sol_price = state.terminal_intel.get_sol_price_usd().await;
+    let sol_usd = (snap.sol_balance * sol_price).round_dp(2);
+
+    let mut priced_assets = vec![json!({
+        "symbol": "SOL",
+        "mint": SOL_WRAPPED_MINT,
+        "balance": snap.sol_balance,
+        "price_usd": sol_price,
+        "value_usd": sol_usd
+    })];
+
+    let mut total_usd = sol_usd;
+    let mut top_volatile_mint = SOL_WRAPPED_MINT.to_string();
+    let mut top_volatile_val = sol_usd;
+
+    // Price up to top 8 SPL holdings live from Vibed Terminal API
+    for h in snap.spl_holdings.iter().take(8) {
+        if h.mint == SOLANA_USDC_MINT {
+            let val = h.ui_amount.round_dp(2);
+            total_usd += val;
+            priced_assets.push(json!({
+                "symbol": "USDC",
+                "mint": h.mint,
+                "balance": h.ui_amount,
+                "price_usd": dec!(1.00),
+                "value_usd": val
+            }));
+            continue;
+        }
+        if let Some((sym, price, _)) = state.terminal_intel.get_token_price(&h.mint).await {
+            let val = (h.ui_amount * price).round_dp(2);
+            if val >= dec!(0.10) {
+                total_usd += val;
+                if val > top_volatile_val {
+                    top_volatile_val = val;
+                    top_volatile_mint = h.mint.clone();
+                }
+                priced_assets.push(json!({
+                    "symbol": sym,
+                    "mint": h.mint,
+                    "balance": h.ui_amount,
+                    "price_usd": price,
+                    "value_usd": val
+                }));
+            }
+        }
+    }
+
+    let risk_intel = state
+        .terminal_intel
+        .analyze_token_risk(&top_volatile_mint)
+        .await
+        .ok();
+
+    let live_vol = risk_intel
+        .as_ref()
+        .map(|r| r.realized_volatility_pct)
+        .unwrap_or(dec!(0.18));
+    let holder_pen = risk_intel
+        .as_ref()
+        .map(|r| r.holder_penalty_pct)
+        .unwrap_or(Decimal::ZERO);
+
+    // Suggested Principal Floor = 80% of live on-chain equity (locks 80% as never-sell principal)
+    let suggested_floor = (total_usd * dec!(0.80)).round_dp(2);
+    let shield = compute_principal_shield(&PrincipalShieldInput {
+        portfolio_equity_usd: total_usd,
+        principal_floor_usd: suggested_floor,
+        safety_buffer_pct: dec!(0.05),
+        harvest_split_to_card_pct: dec!(0.35),
+        available_card_usdc: Decimal::ZERO,
+        volatility_pct: live_vol,
+        holder_concentration_penalty: holder_pen,
+        drawdown_pct: Decimal::ZERO,
+    });
+
+    if req.apply_to_vault.unwrap_or(false) && total_usd > Decimal::ZERO {
+        let _ = sqlx::query(
+            "UPDATE vault_profiles SET principal_floor_usd = $1, last_equity_usd = $2, peak_equity_usd = $2, updated_at = NOW() WHERE user_id = $3",
+        )
+        .bind(suggested_floor)
+        .bind(total_usd)
+        .bind(user.id)
+        .execute(&state.db)
+        .await;
+    }
+
+    state.emit_telemetry(
+        "solana_rpc",
+        "On-Chain Wallet Principal Shield Synced",
+        format!(
+            "Wallet {}…{}: ${total_usd} across {} assets · Realized Vol {:.1}% (from {} OHLCV candles)",
+            &wallet[..4],
+            &wallet[wallet.len() - 4..],
+            priced_assets.len(),
+            live_vol * dec!(100),
+            risk_intel.as_ref().map(|r| r.candle_count).unwrap_or(0)
+        ),
+        "ok",
+        None,
+        Some(true),
+    );
+
+    Ok(Json(json!({
+        "wallet_address": wallet,
+        "solana_slot": snap.slot,
+        "rpc_source": snap.rpc_source,
+        "holder_tier": snap.holder_tier,
+        "total_equity_usd": total_usd.round_dp(2),
+        "suggested_principal_floor_usd": suggested_floor,
+        "assets": priced_assets,
+        "risk_telemetry": risk_intel,
+        "shield": shield,
+        "yield_projections": build_yield_projections(total_usd.max(dec!(1000)))
     })))
 }
 
@@ -206,12 +393,20 @@ async fn update_vault_config(
     .execute(&state.db)
     .await?;
 
+    state.emit_telemetry(
+        "vault",
+        "Principal Shield Rules Updated",
+        "Saved custom Principal Floor, Drawdown Guard, Harvest Split & Spend-to-DCA policy",
+        "ok",
+        None,
+        Some(true),
+    );
+
     get_vault(State(state), jar, headers).await
 }
 
 #[derive(Deserialize)]
 struct MarketShockReq {
-    /// Negative percentage for crash (e.g. -0.25 for -25%), positive for rally (e.g. 0.30 for +30%)
     shock_pct: f64,
     scenario_name: Option<String>,
 }
@@ -266,7 +461,6 @@ async fn simulate_market_shock(
     .execute(&state.db)
     .await?;
 
-    // If circuit breaker triggered, freeze ALL active virtual cards via real Vibed API!
     let mut frozen_cards = Vec::new();
     let mut vibed_called = false;
     if eval.should_freeze_cards {
@@ -302,7 +496,6 @@ async fn simulate_market_shock(
             }
         }
 
-        // Notify user via Telegram if linked
         if let Ok(Some(chat_id)) = sqlx::query_scalar::<_, i64>(
             "SELECT telegram_chat_id FROM telegram_links WHERE user_id = $1 AND notifications_enabled = TRUE LIMIT 1",
         )
@@ -315,14 +508,14 @@ async fn simulate_market_shock(
                 .send_message(
                     chat_id,
                     &format!(
-                        "🛑 <b>DenPay Circuit Breaker Triggered</b>\n{}\nNew Equity: <b>${new_equity}</b> · Health Score: <b>{}/100</b>\nAuto-frozen virtual cards: <b>{}</b>",
+                        "🛑 <b>DenPay Crash Shield Triggered</b>\n{}\nNew Equity: <b>${new_equity}</b> · Health Score: <b>{}/100</b>\nAuto-paused virtual cards: <b>{}</b>",
                         eval.reason,
                         eval.health_score,
                         frozen_cards.len()
                     ),
                     Some(json!({
                         "inline_keyboard": [[
-                            { "text": "🔓 Confirm Recovery & Unfreeze", "callback_data": "risk_recover" }
+                            { "text": "🔓 Confirm Market Stabilized & Resume", "callback_data": "risk_recover" }
                         ]]
                     })),
                 )
@@ -365,7 +558,7 @@ async fn confirm_recovery(
     let user = resolve_user(&state, &jar, &headers).await?;
 
     let row = sqlx::query(
-        "SELECT principal_floor_usd, max_drawdown_pct, risk_state, peak_equity_usd FROM vault_profiles WHERE user_id = $1",
+        "SELECT principal_floor_usd, max_drawdown_pct, peak_equity_usd FROM vault_profiles WHERE user_id = $1",
     )
     .bind(user.id)
     .fetch_one(&state.db)
@@ -420,7 +613,7 @@ async fn confirm_recovery(
 
             state.emit_telemetry(
                 "risk_engine",
-                "Virtual Card Unfrozen After Recovery",
+                "Virtual Card Resumed After Recovery",
                 format!("Vibed POST /cards/{vcid}/unfreeze ({}ms)", meta.latency_ms),
                 "ok",
                 Some(meta.latency_ms),
@@ -431,7 +624,7 @@ async fn confirm_recovery(
 
     sqlx::query(
         "INSERT INTO risk_actions (user_id, action_type, previous_state, new_state, drawdown_pct, reason, vibed_api_called)
-         VALUES ($1, 'recovery_unfreeze', 'circuit_open', 'healthy', 0, 'Operator confirmed recovery — circuit closed & cards unfrozen', $2)",
+         VALUES ($1, 'recovery_unfreeze', 'circuit_open', 'healthy', 0, 'Operator confirmed recovery — crash shield closed & virtual cards resumed', $2)",
     )
     .bind(user.id)
     .bind(!unfrozen.is_empty())
@@ -474,16 +667,14 @@ async fn harvest_alpha_to_card(
         )));
     }
 
-    // If user owns a virtual card, create a Vibed payment order for topup; else create a new online card payment!
-    let target_card_id = if let Some(cid) = req.vibed_card_id {
-        let owns: Option<String> = sqlx::query_scalar(
+    let target_card_id: Option<String> = if let Some(cid) = req.vibed_card_id {
+        sqlx::query_scalar(
             "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 AND vibed_card_id = $2",
         )
         .bind(user.id)
         .bind(&cid)
         .fetch_optional(&state.db)
-        .await?;
-        owns
+        .await?
     } else {
         sqlx::query_scalar(
             "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 1",
@@ -653,6 +844,7 @@ async fn get_dca_queue(
 #[derive(Deserialize)]
 struct ExecuteDcaReq {
     signature: Option<String>,
+    on_chain: Option<bool>,
 }
 
 async fn mark_dca_executed(
@@ -662,6 +854,7 @@ async fn mark_dca_executed(
     Json(req): Json<ExecuteDcaReq>,
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
+    let is_onchain = req.on_chain.unwrap_or(false) && req.signature.is_some();
     let sig = req
         .signature
         .unwrap_or_else(|| format!("sim_dca_{}", &Uuid::new_v4().to_string()[..12]));
@@ -677,7 +870,11 @@ async fn mark_dca_executed(
 
     state.emit_telemetry(
         "dca_flywheel",
-        "Spend-to-DCA Batch Executed",
+        if is_onchain {
+            "On-Chain Spend-to-DCA Executed (Solana)"
+        } else {
+            "Spend-to-DCA Batch Executed (Sandbox)"
+        },
         format!("Settled {} accrued round-up entries (tx: {sig})", updated.rows_affected()),
         "ok",
         None,
@@ -686,6 +883,7 @@ async fn mark_dca_executed(
 
     Ok(Json(json!({
         "executed_rows": updated.rows_affected(),
-        "signature": sig
+        "signature": sig,
+        "on_chain": is_onchain
     })))
 }

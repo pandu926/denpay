@@ -29,14 +29,12 @@ export function App() {
   const [dcaData, setDcaData] = useState<any>(null);
   const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
 
-  // Bootstrap public config from Rust Axum backend
   useEffect(() => {
     apiRequest<PublicConfig>('/api/config/public')
       .then((cfg) => setPublicConfig(cfg))
       .catch(() => {});
   }, []);
 
-  // Build Vibed Terminal Client using publishable key from public config
   const terminalClient = useMemo(() => {
     const key =
       publicConfig?.vibed_terminal_key || 'pk_term_723ad5da37ebaeb8d40b80de68b34538';
@@ -45,7 +43,6 @@ export function App() {
     return new VibedTerminalClient(key, base);
   }, [publicConfig]);
 
-  // Fetch brand config from GET /api/v1/terminal/config
   useEffect(() => {
     terminalClient
       .getConfig()
@@ -58,7 +55,6 @@ export function App() {
       .catch(() => {});
   }, [terminalClient]);
 
-  // Fetch Vault, Cards, DCA state
   const refreshAll = useCallback(async () => {
     try {
       const [v, c, d] = await Promise.all([
@@ -70,7 +66,7 @@ export function App() {
       setCards(c.cards || []);
       setDcaData(d);
     } catch {
-      // ignore during initial boot
+      // ignore during boot
     }
   }, []);
 
@@ -78,7 +74,6 @@ export function App() {
     refreshAll();
   }, [refreshAll]);
 
-  // Subscribe to real-time SSE Telemetry stream
   useEffect(() => {
     const es = new EventSource('/api/telemetry/stream');
     es.addEventListener('telemetry', (e: MessageEvent) => {
@@ -86,7 +81,7 @@ export function App() {
         const evt = JSON.parse(e.data) as TelemetryEvent;
         setTelemetryEvents((prev) => [evt, ...prev].slice(0, 60));
       } catch {
-        // ignore parse errors
+        // ignore
       }
     });
     return () => es.close();
@@ -140,14 +135,17 @@ export function App() {
   };
 
   const accent = terminalConfig?.accent_color || '#22d39a';
+  const liveSol = vaultData?.live_market_telemetry;
 
   return (
-    <div className="min-h-screen bg-[#06080b] text-slate-100">
+    <div className="min-h-screen bg-[#07090d] text-slate-100">
       <Navbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         terminalConfig={terminalConfig}
         vibedMode={publicConfig?.vibed_mode || 'sandbox'}
+        solPrice={liveSol?.price_usd ? Number(liveSol.price_usd) : null}
+        solChange24h={liveSol?.change_24h_pct ? Number(liveSol.change_24h_pct) : null}
         solanaWallet={solanaWallet}
         siwsAuthed={siwsAuthed}
         onConnectSolana={handleConnectSolana}
@@ -156,7 +154,7 @@ export function App() {
         onConnectEvm={handleConnectEvm}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
         {activeTab === 'overview' && (
           <OverviewView
             accent={accent}
@@ -196,6 +194,9 @@ export function App() {
             cards={cards}
             dcaData={dcaData}
             botUsername={publicConfig?.telegram_bot_username || 'Nyawitskw_bot'}
+            terminalClient={terminalClient}
+            solanaWallet={solanaWallet}
+            solanaProvider={solanaProvider}
             onRefreshAll={refreshAll}
           />
         )}
@@ -204,14 +205,14 @@ export function App() {
         )}
       </main>
 
-      <footer className="mt-10 border-t border-[#141c27] py-6 text-center text-xs text-slate-500">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 sm:px-6">
+      <footer className="mt-12 border-t border-[#141c26] py-6 text-xs text-slate-500">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 sm:px-6">
           <span>
-            <b>DenPay</b> · Never-Sell Cross-Chain Wealth &amp; Virtual Card OS · Built on Solana
-            &amp; Vibed White-Labels
+            <b>DenPay</b> · Never-Sell Cross-Chain Wealth, Social Trading &amp; Virtual Card OS ·
+            Non-custodial interface (virtual cards issued via Vibed)
           </span>
           <span className="font-mono text-[11px]">
-            Rust Axum · PostgreSQL 17 · React + Tailwind · Non-Custodial
+            Rust Axum · PostgreSQL 17 · React + Tailwind · Solana Mainnet
           </span>
         </div>
       </footer>

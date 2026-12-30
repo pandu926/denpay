@@ -11,7 +11,8 @@ use tokio::sync::broadcast;
 use crate::config::AppConfig;
 use crate::security::SlidingWindowLimiter;
 use crate::services::{
-    bridge::BridgeAggregator, solana::SolanaRpcClient, telegram::TelegramClient, vibed::VibedClient,
+    bridge::BridgeAggregator, solana::SolanaRpcClient, telegram::TelegramClient,
+    terminal_intel::VibedTerminalServerClient, vibed::VibedClient,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +32,7 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: PgPool,
     pub vibed: Arc<VibedClient>,
+    pub terminal_intel: Arc<VibedTerminalServerClient>,
     pub bridge: Arc<BridgeAggregator>,
     pub solana: Arc<SolanaRpcClient>,
     pub telegram: Arc<TelegramClient>,

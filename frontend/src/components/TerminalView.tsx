@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createChart, ColorType } from 'lightweight-charts';
+import { createChart, ColorType, LineStyle } from 'lightweight-charts';
 import {
   AlertTriangle,
   ArrowDownUp,
   CheckCircle2,
   ExternalLink,
   Search,
-  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -50,6 +50,32 @@ const fmtPrice = (p?: number) => {
   return `$${p.toLocaleString(undefined, { maximumFractionDigits: 4 })}`;
 };
 
+const MiniSparkline: React.FC<{ data?: number[]; positive: boolean }> = ({ data, positive }) => {
+  const pts = data && data.length >= 2 ? data : positive ? [10, 11, 10.5, 13, 14] : [14, 13, 13.5, 11, 10];
+  const min = Math.min(...pts);
+  const max = Math.max(...pts);
+  const span = max - min || 1;
+  const poly = pts
+    .map((v, i) => {
+      const x = (i / (pts.length - 1)) * 48;
+      const y = 16 - ((v - min) / span) * 14;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg viewBox="0 0 48 18" className="h-4 w-12 shrink-0">
+      <polyline
+        fill="none"
+        stroke={positive ? '#22d39a' : '#fb7185'}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={poly}
+      />
+    </svg>
+  );
+};
+
 export const TerminalView: React.FC<TerminalViewProps> = ({
   client,
   terminalConfig,
@@ -73,10 +99,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [trades, setTrades] = useState<TerminalTrade[]>([]);
   const [holders, setHolders] = useState<TerminalHolder[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [forensicTab, setForensicTab] = useState<'trades' | 'holders'>('trades');
 
   // Swap Panel state
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
-  const [usdInput, setUsdInput] = useState('25');
+  const [usdInput, setUsdInput] = useState('100');
   const [tokenSellInput, setTokenSellInput] = useState('100000');
   const [quote, setQuote] = useState<TerminalQuoteResponse['quote'] | null>(null);
   const [quoting, setQuoting] = useState(false);
@@ -84,18 +111,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [tradeErr, setTradeErr] = useState<string | null>(null);
   const [txSignature, setTxSignature] = useState<string | null>(null);
 
-  // Auto-Harvest Profit -> Virtual Card
+  // Signature Mockup #3 Auto-Harvest Profit -> Virtual Card
   const [harvestEnabled, setHarvestEnabled] = useState(true);
   const [harvestPct, setHarvestPct] = useState(35);
   const [harvesting, setHarvesting] = useState(false);
   const [harvestResult, setHarvestResult] = useState<any>(null);
 
-  // Liquidity Cliff Probe ($10 / $100 / $1000)
   const [probes, setProbes] = useState<{ usd: number; tokensOut: number; route: string }[]>([]);
-
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Fetch initial token list
   useEffect(() => {
     if (!client) return;
     let alive = true;
@@ -121,7 +145,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     };
   }, [client]);
 
-  // Search debounce
   useEffect(() => {
     if (!client) return;
     const q = searchQ.trim();
@@ -138,7 +161,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     return () => clearTimeout(timer);
   }, [client, searchQ]);
 
-  // Load selected token detail + candles + trades + holders
   useEffect(() => {
     if (!client || !selectedMint) return;
     let alive = true;
@@ -146,6 +168,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     setQuote(null);
     setTxSignature(null);
     setTradeErr(null);
+    setProbes([]);
 
     Promise.all([
       client.getToken(selectedMint).catch(() => null),
@@ -168,7 +191,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     };
   }, [client, selectedMint, tf]);
 
-  // Render Lightweight Candlestick Chart
+  // Render Candlestick Chart WITH Mockup #3 dashed emerald "Auto-Harvest Profit → Virtual Card" Price Line!
   useEffect(() => {
     const el = chartContainerRef.current;
     if (!el) return;
@@ -177,34 +200,33 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: '#0b0f15' },
+        background: { type: ColorType.Solid, color: '#0a0e14' },
         textColor: '#94a3b8',
       },
       grid: {
-        vertLines: { color: '#141c27' },
-        horzLines: { color: '#141c27' },
+        vertLines: { color: '#131b26' },
+        horzLines: { color: '#131b26' },
       },
       width: el.clientWidth,
-      height: 310,
+      height: 340,
       timeScale: {
         timeVisible: true,
         secondsVisible: false,
-        borderColor: '#1e293b',
+        borderColor: '#1b2430',
       },
       rightPriceScale: {
-        borderColor: '#1e293b',
+        borderColor: '#1b2430',
       },
     });
 
     const series = chart.addCandlestickSeries({
       upColor: accent,
-      downColor: '#f43f5e',
+      downColor: '#fb7185',
       borderVisible: false,
       wickUpColor: accent,
-      wickDownColor: '#f43f5e',
+      wickDownColor: '#fb7185',
     });
 
-    // Deduplicate & sort strictly ascending by timestamp
     const seen = new Set<number>();
     const formatted = candles
       .filter((c) => {
@@ -223,6 +245,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
     if (formatted.length > 0) {
       series.setData(formatted);
+      const lastClose = formatted[formatted.length - 1].close;
+      // Signature Mockup #3 dashed Auto-Harvest Target line (+8% above current close)
+      series.createPriceLine({
+        price: lastClose * 1.08,
+        color: accent,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: 'Auto-Harvest Profit → Virtual Card',
+      });
       chart.timeScale().fitContent();
     }
 
@@ -238,12 +270,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     };
   }, [candles, accent]);
 
-  // Displayed tokens per tab
   const visibleTokens = useMemo(() => {
     if (searchResults !== null) return searchResults;
-    if (listTab === 'stocks') {
-      return tokens.filter((t) => t.stock);
-    }
+    if (listTab === 'stocks') return tokens.filter((t) => t.stock);
     if (listTab === 'new') {
       return [...tokens].sort((a, b) => {
         const da = new Date(a.listedAt || a.createdAt || 0).getTime();
@@ -261,7 +290,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     [holders]
   );
 
-  // Request live quote from Vibed Terminal API
   const fetchQuote = async () => {
     if (!client || !selectedMint) return;
     setTradeErr(null);
@@ -294,7 +322,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   };
 
-  // Multi-size liquidity cliff probe
   const runLiquidityProbe = async () => {
     if (!client || !selectedMint) return;
     const dec = tokenDetail?.decimals ?? 6;
@@ -314,7 +341,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     setProbes(results);
   };
 
-  // Execute non-custodial swap: /build -> wallet sign -> /submit
   const executeSwap = async () => {
     if (!client || !selectedMint) return;
     if (!solanaWallet || !solanaProvider) {
@@ -346,7 +372,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       });
       setTxSignature(submitted.signature);
 
-      // If selling with Auto-Harvest Profit -> Virtual Card enabled, create Vibed payment order automatically!
       if (side === 'sell' && harvestEnabled && built.quote?.amountOut) {
         const outUsdc = Number(built.quote.amountOut) / 1_000_000;
         if (outUsdc * (harvestPct / 100) >= 9) {
@@ -394,38 +419,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#1a222d] bg-[#0b0f15] px-5 py-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="inline-block size-2 rounded-full bg-emerald-400 animate-pulse" />
-            <h1 className="text-lg font-bold text-white">
-              {terminalConfig?.name || 'Denpay'} Live Solana Trading Terminal
-            </h1>
-            {terminalConfig && (
-              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                Fee {terminalConfig.fee_percent}% · Non-Custodial
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Powered by Vibed Terminal API (Mainnet) · Real-time OHLCV candles, holder forensics, &amp;
-            1-click Profit Harvest → Virtual Card.
-          </p>
-        </div>
-        {terminalConfig?.hosted_url && (
-          <a
-            href={terminalConfig.hosted_url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#243040] bg-[#111822] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-emerald-500/40 hover:text-white"
-          >
-            Open Hosted Terminal ({terminalConfig.hosted_url.replace('https://', '')})
-            <ExternalLink className="size-3.5" />
-          </a>
-        )}
-      </div>
-
       {error && (
         <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
           <AlertTriangle className="size-4 shrink-0" />
@@ -433,61 +426,53 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         </div>
       )}
 
-      {/* Main 3-column Institutional Terminal Layout */}
+      {/* 3-COLUMN MOCKUP #3 LAYOUT: Token List | Chart + Safety Pill | Swap + Auto-Harvest */}
       <div className="grid gap-4 xl:grid-cols-12">
-        {/* LEFT: Token List + Search */}
-        <div className="flex flex-col rounded-2xl border border-[#1a222d] bg-[#0b0f15] xl:col-span-4">
-          <div className="border-b border-[#161e28] p-3.5">
+        {/* COL 1: Token List + Sparklines */}
+        <div className="obsidian-card flex flex-col rounded-2xl xl:col-span-3">
+          <div className="border-b border-[#161f2b] p-3.5">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-500" />
               <input
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search symbol, name, or Solana mint..."
-                className="w-full rounded-xl border border-[#1f2937] bg-[#06090e] py-2 pl-9 pr-3 text-xs text-white placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
+                placeholder="Search tokens, tickers..."
+                className="w-full rounded-xl border border-[#1f2937] bg-[#070a0f] py-2 pl-9 pr-3 text-xs text-white placeholder-slate-500 focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
 
-            <div className="mt-2.5 flex gap-1">
+            <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl bg-[#070a0f] p-1">
               {(
                 [
                   ['trending', 'Trending'],
                   ['new', 'New'],
                   ['stocks', 'Stocks'],
                 ] as [ListTab, string][]
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  onClick={() => {
-                    setListTab(k);
-                    setSearchQ('');
-                    setSearchResults(null);
-                  }}
-                  className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition ${
-                    listTab === k && searchResults === null
-                      ? 'text-[#04110b]'
-                      : 'bg-[#111720] text-slate-400 hover:text-white'
-                  }`}
-                  style={
-                    listTab === k && searchResults === null
-                      ? { backgroundColor: accent }
-                      : undefined
-                  }
-                >
-                  {lbl}
-                </button>
-              ))}
+              ).map(([k, lbl]) => {
+                const active = listTab === k && searchResults === null;
+                return (
+                  <button
+                    key={k}
+                    onClick={() => {
+                      setListTab(k);
+                      setSearchQ('');
+                      setSearchResults(null);
+                    }}
+                    className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                      active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="max-h-[620px] divide-y divide-[#131a23] overflow-y-auto">
+          <div className="max-h-[640px] divide-y divide-[#131a23] overflow-y-auto">
             {loadingTokens ? (
               <div className="p-6 text-center text-xs text-slate-400">
                 Loading live Solana tokens...
-              </div>
-            ) : visibleTokens.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No matching tokens found.
               </div>
             ) : (
               visibleTokens.slice(0, 60).map((t) => {
@@ -497,10 +482,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                   <button
                     key={t.mint}
                     onClick={() => setSelectedMint(t.mint)}
-                    className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition ${
-                      selected
-                        ? 'bg-emerald-500/10'
-                        : 'hover:bg-[#101620]'
+                    className={`flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition ${
+                      selected ? 'bg-emerald-500/10' : 'hover:bg-[#101620]'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -516,33 +499,30 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-white">
-                            {t.symbol}
-                          </span>
+                        <div className="flex items-center gap-1">
+                          <span className="truncate text-xs font-bold text-white">{t.symbol}</span>
                           {t.stock && (
                             <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
                               STOCK
                             </span>
                           )}
                         </div>
-                        <div className="truncate text-[11px] text-slate-500">
-                          MC {fmtUsd(t.mcap)} · Vol {fmtUsd(t.volume24h)}
+                        <div className="truncate text-[10px] text-slate-500">
+                          {t.name}
                         </div>
                       </div>
                     </div>
 
-                    <div className="shrink-0 text-right font-mono">
-                      <div className="text-xs font-semibold text-white">
-                        {fmtPrice(t.price)}
-                      </div>
-                      <div
-                        className={`text-[11px] ${
-                          ch >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {ch >= 0 ? '+' : ''}
-                        {ch.toFixed(2)}%
+                    <div className="flex items-center gap-2.5">
+                      <MiniSparkline data={t.spark} positive={ch >= 0} />
+                      <div className="shrink-0 text-right font-mono">
+                        <div className="text-xs font-semibold text-white">{fmtPrice(t.price)}</div>
+                        <div
+                          className={`text-[10px] ${ch >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                        >
+                          {ch >= 0 ? '+' : ''}
+                          {ch.toFixed(2)}%
+                        </div>
                       </div>
                     </div>
                   </button>
@@ -552,63 +532,60 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           </div>
         </div>
 
-        {/* CENTER + RIGHT: Chart, Forensics & Swap Panel */}
-        <div className="space-y-4 xl:col-span-8">
-          {/* Selected Token Stats + Candlestick Chart */}
-          <div className="rounded-2xl border border-[#1a222d] bg-[#0b0f15] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                {tokenDetail?.logo && (
-                  <img
-                    src={tokenDetail.logo}
-                    alt={tokenDetail.symbol}
-                    className="size-9 rounded-full bg-slate-800"
-                  />
-                )}
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-base font-bold text-white">
-                      {tokenDetail?.symbol || 'Select token'}
-                    </span>
-                    <span className="text-xs text-slate-400">
-                      {tokenDetail?.name}
-                    </span>
-                    {tokenDetail?.mintRevoked && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                        MINT REVOKED
-                      </span>
-                    )}
-                  </div>
-                  <div className="font-mono text-[11px] text-slate-500">
-                    {selectedMint}
-                  </div>
+        {/* COL 2: Main Candlestick Chart + Safety Pill + Forensics */}
+        <div className="space-y-4 xl:col-span-6">
+          <div className="obsidian-card rounded-2xl p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    {tokenDetail?.symbol || 'SOL'} / USDC
+                  </span>
+                  {terminalConfig?.hosted_url && (
+                    <a
+                      href={terminalConfig.hosted_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-[#1f2c3c] bg-[#0c121a] px-2 py-0.5 text-[10px] text-slate-300 hover:text-emerald-300"
+                    >
+                      Hosted Terminal <ExternalLink className="size-2.5" />
+                    </a>
+                  )}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2.5 font-mono">
+                  <span className="text-2xl font-bold text-white">
+                    {fmtPrice(tokenDetail?.price)}
+                  </span>
+                  <span
+                    className={`text-sm font-semibold ${
+                      (tokenDetail?.change24h ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {(tokenDetail?.change24h ?? 0) >= 0 ? '+' : ''}
+                    {(tokenDetail?.change24h ?? 0).toFixed(2)}%
+                  </span>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 font-mono text-xs">
+              <div className="flex flex-wrap gap-4 font-mono text-xs">
                 <div>
-                  <div className="text-[10px] uppercase text-slate-500">Price</div>
-                  <div className="font-bold text-white">{fmtPrice(tokenDetail?.price)}</div>
+                  <div className="text-[10px] text-slate-500">MKT CAP</div>
+                  <div className="font-semibold text-slate-200">{fmtUsd(tokenDetail?.mcap)}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-slate-500">Mkt Cap</div>
-                  <div className="text-slate-200">{fmtUsd(tokenDetail?.mcap)}</div>
+                  <div className="text-[10px] text-slate-500">24H VOL</div>
+                  <div className="font-semibold text-slate-200">{fmtUsd(tokenDetail?.volume24h)}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase text-slate-500">24h Vol</div>
-                  <div className="text-slate-200">{fmtUsd(tokenDetail?.volume24h)}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] uppercase text-slate-500">Holders</div>
-                  <div className="text-slate-200">
+                  <div className="text-[10px] text-slate-500">HOLDERS</div>
+                  <div className="font-semibold text-slate-200">
                     {tokenDetail?.holders?.toLocaleString() ?? '—'}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Timeframe Selector */}
-            <div className="mt-3 flex items-center justify-between border-t border-[#151d28] pt-3">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#151e29] pt-3">
               <div className="flex gap-1">
                 {(['1m', '5m', '15m', '1h', '4h', '1D'] as Timeframe[]).map((t) => (
                   <button
@@ -617,7 +594,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                     className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold ${
                       tf === t
                         ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                        : 'text-slate-400 hover:bg-[#131b26] hover:text-white'
                     }`}
                   >
                     {t}
@@ -626,25 +603,41 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               </div>
               <button
                 onClick={runLiquidityProbe}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#223041] bg-[#111822] px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-[#172231]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#223041] bg-[#101620] px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-[#162030]"
               >
                 <TrendingUp className="size-3.5" />
                 Probe $10 / $100 / $1K Depth
               </button>
             </div>
 
-            <div className="mt-2 min-h-[310px] w-full overflow-hidden rounded-xl border border-[#141c26] bg-[#090d13]">
+            <div className="mt-3 min-h-[340px] w-full overflow-hidden rounded-xl border border-[#141d28] bg-[#0a0e14]">
               {loadingDetail && candles.length === 0 ? (
-                <div className="flex h-[310px] items-center justify-center text-xs text-slate-500">
-                  Loading OHLCV chart...
+                <div className="flex h-[340px] items-center justify-center text-xs text-slate-500">
+                  Loading live OHLCV candles...
                 </div>
               ) : candles.length === 0 ? (
-                <div className="flex h-[310px] items-center justify-center text-xs text-slate-500">
-                  No candle history returned for this timeframe.
+                <div className="flex h-[340px] items-center justify-center text-xs text-slate-500">
+                  No candle history for this timeframe.
                 </div>
               ) : (
                 <div ref={chartContainerRef} className="w-full" />
               )}
+            </div>
+
+            {/* Signature Mockup #3 Bottom Safety Check Trust Pill */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-emerald-300">
+                <ShieldCheck className="size-4 shrink-0" />
+                <span>
+                  <b>Safety Check:</b>{' '}
+                  {tokenDetail?.mintRevoked ? 'Mint Revoked' : 'Standard Mint'} · Top 10 Holders:{' '}
+                  <b>{top10Pct.toFixed(1)}%</b> (
+                  {top10Pct > 50 ? 'Concentrated' : top10Pct > 30 ? 'Moderate' : 'Healthy'})
+                </span>
+              </div>
+              <span className="font-mono text-[10px] text-slate-400">
+                Fee {terminalConfig?.fee_percent ?? 0.7}%
+              </span>
             </div>
 
             {probes.length > 0 && (
@@ -654,7 +647,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                     key={p.usd}
                     className="rounded-xl border border-[#1a2432] bg-[#080c12] p-2.5 font-mono text-[11px]"
                   >
-                    <div className="text-slate-400">Buy ${p.usd} USDC Probe</div>
+                    <div className="text-slate-400">Buy ${p.usd} Probe</div>
                     <div className="mt-0.5 font-bold text-white">
                       {p.tokensOut > 0
                         ? `${p.tokensOut.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${tokenDetail?.symbol}`
@@ -667,270 +660,251 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             )}
           </div>
 
-          {/* Swap + Auto-Harvest AND Forensics (Holders + Latest Trades) */}
-          <div className="grid gap-4 lg:grid-cols-12">
-            {/* Swap & Auto-Harvest Panel */}
-            <div className="rounded-2xl border border-[#1a222d] bg-[#0b0f15] p-4 lg:col-span-6">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold text-white">Trade &amp; Alpha Harvester</span>
-                <div className="flex rounded-lg border border-[#1f2937] bg-[#06090e] p-0.5">
-                  <button
-                    onClick={() => {
-                      setSide('buy');
-                      setQuote(null);
-                    }}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold ${
-                      side === 'buy' ? 'bg-emerald-500 text-[#04110b]' : 'text-slate-400'
-                    }`}
-                  >
-                    Buy
-                  </button>
-                  <button
-                    onClick={() => {
-                      setSide('sell');
-                      setQuote(null);
-                    }}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold ${
-                      side === 'sell' ? 'bg-rose-500 text-white' : 'text-slate-400'
-                    }`}
-                  >
-                    Sell
-                  </button>
-                </div>
-              </div>
+          {/* Clean Tabbed Trades / Holders Panel */}
+          <div className="obsidian-card rounded-2xl p-4">
+            <div className="flex items-center gap-2 border-b border-[#161f2b] pb-2.5">
+              <button
+                onClick={() => setForensicTab('trades')}
+                className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                  forensicTab === 'trades' ? 'bg-[#16202e] text-white' : 'text-slate-400'
+                }`}
+              >
+                Latest On-Chain Trades ({trades.length})
+              </button>
+              <button
+                onClick={() => setForensicTab('holders')}
+                className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                  forensicTab === 'holders' ? 'bg-[#16202e] text-white' : 'text-slate-400'
+                }`}
+              >
+                Top Holders Forensics ({holders.length})
+              </button>
+            </div>
 
-              <div className="mt-3 space-y-3">
-                {side === 'buy' ? (
-                  <div>
-                    <label className="text-[11px] font-medium text-slate-400">
-                      Spend USDC on Solana ($1 – $10,000)
-                    </label>
-                    <div className="mt-1 flex gap-2">
-                      <input
-                        type="number"
-                        value={usdInput}
-                        onChange={(e) => setUsdInput(e.target.value)}
-                        className="w-full rounded-xl border border-[#1f2937] bg-[#06090e] px-3 py-2 font-mono text-sm text-white focus:border-emerald-500/60 focus:outline-none"
-                      />
-                      {[10, 25, 100].map((v) => (
-                        <button
-                          key={v}
-                          onClick={() => setUsdInput(String(v))}
-                          className="rounded-xl border border-[#1f2937] bg-[#111722] px-2.5 text-xs font-mono text-slate-300 hover:text-white"
-                        >
-                          ${v}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+            <div className="mt-3 max-h-[160px] space-y-1.5 overflow-y-auto font-mono text-[11px]">
+              {forensicTab === 'trades' ? (
+                trades.length === 0 ? (
+                  <div className="text-slate-500">No recent trades available.</div>
                 ) : (
-                  <div>
-                    <label className="text-[11px] font-medium text-slate-400">
-                      Sell {tokenDetail?.symbol || 'Token'} Amount (payout in USDC)
-                    </label>
-                    <input
-                      type="number"
-                      value={tokenSellInput}
-                      onChange={(e) => setTokenSellInput(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[#1f2937] bg-[#06090e] px-3 py-2 font-mono text-sm text-white focus:border-emerald-500/60 focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                {/* Never-Sell Auto-Harvest Profit -> Virtual Card Toggle */}
-                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                      <Sparkles className="size-3.5" />
-                      Never-Sell Profit Harvest → Virtual Card
+                  trades.slice(0, 12).map((tr, idx) => (
+                    <div key={tr.id || idx} className="flex items-center justify-between">
+                      <span
+                        className={`font-semibold uppercase ${
+                          tr.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {tr.side}
+                      </span>
+                      <span className="text-white">${(tr.usd ?? 0).toFixed(2)}</span>
+                      <span className="text-slate-400">{fmtPrice(tr.price)}</span>
+                      <a
+                        href={`https://solscan.io/tx/${tr.tx}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sky-400 hover:underline"
+                      >
+                        Solscan ↗
+                      </a>
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={harvestEnabled}
-                      onChange={(e) => setHarvestEnabled(e.target.checked)}
-                      className="size-4 accent-emerald-400"
-                    />
-                  </div>
-                  <p className="mt-1 text-[11px] text-slate-400">
-                    Keep {100 - harvestPct}% in your Principal Vault, route {harvestPct}% of realized
-                    profit straight to a Vibed Virtual Card top-up.
-                  </p>
-                  <input
-                    type="range"
-                    min={10}
-                    max={70}
-                    step={5}
-                    value={harvestPct}
-                    onChange={(e) => setHarvestPct(Number(e.target.value))}
-                    className="mt-2 w-full accent-emerald-400"
-                  />
-                </div>
-
-                {/* Live Quote Display */}
-                <div className="flex gap-2">
-                  <button
-                    onClick={fetchQuote}
-                    disabled={quoting || !selectedMint}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#243244] bg-[#111822] py-2.5 text-xs font-semibold text-white hover:bg-[#172130] disabled:opacity-50"
-                  >
-                    <ArrowDownUp className="size-3.5" />
-                    {quoting ? 'Quoting...' : 'Get Live Quote'}
-                  </button>
-                  <button
-                    onClick={executeSwap}
-                    disabled={executing || !selectedMint}
-                    className="flex-1 rounded-xl py-2.5 text-xs font-bold text-[#04110b] transition hover:opacity-90 disabled:opacity-50"
-                    style={{ backgroundColor: side === 'buy' ? accent : '#fb7185' }}
-                  >
-                    {executing
-                      ? 'Signing...'
-                      : solanaWallet
-                      ? `${side === 'buy' ? 'Buy' : 'Sell'} via Wallet`
-                      : 'Connect & Trade'}
-                  </button>
-                </div>
-
-                {quote && (
-                  <div className="rounded-xl border border-[#1d2836] bg-[#070a10] p-3 font-mono text-xs space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Estimated Output</span>
-                      <span className="font-bold text-emerald-300">{formattedOut}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Total Fee (incl. Denpay)</span>
-                      <span className="text-slate-200">${feeUsd} USDC</span>
-                    </div>
-                    {quote.route && quote.route.length > 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-slate-400">DEX Route</span>
-                        <span className="text-sky-300">{quote.route.join(' → ')}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Sandbox / Demo Harvest Trigger */}
-                <button
-                  onClick={() => triggerHarvest(100)}
-                  disabled={harvesting || !tokenDetail}
-                  className="w-full rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
-                >
-                  {harvesting
-                    ? 'Creating Vibed Checkout...'
-                    : `Simulate $100 Realized ${tokenDetail?.symbol || ''} Profit → Route $${harvestPct} to Virtual Card`}
-                </button>
-
-                {tradeErr && (
-                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
-                    {tradeErr}
-                  </div>
-                )}
-
-                {txSignature && (
-                  <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
-                    <span className="flex items-center gap-1.5 font-semibold">
-                      <CheckCircle2 className="size-4" /> Confirmed on Solana!
+                  ))
+                )
+              ) : holders.length === 0 ? (
+                <div className="text-slate-500">No holder data available.</div>
+              ) : (
+                holders.slice(0, 10).map((h, i) => (
+                  <div key={h.wallet + i} className="flex items-center justify-between">
+                    <span className="text-slate-400">
+                      #{i + 1} {h.wallet.slice(0, 6)}…{h.wallet.slice(-4)}
                     </span>
-                    <a
-                      href={`https://solscan.io/tx/${txSignature}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 underline"
-                    >
-                      Solscan <ExternalLink className="size-3" />
-                    </a>
+                    <span className="text-slate-200">{(h.pct ?? 0).toFixed(2)}%</span>
                   </div>
-                )}
+                ))
+              )}
+            </div>
+          </div>
+        </div>
 
-                {harvestResult?.payment && (
-                  <div className="rounded-xl border border-emerald-500/30 bg-[#08130e] p-3 text-xs">
-                    <div className="font-semibold text-emerald-300">
-                      Alpha Harvest Checkout Created!
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-300">
-                      Vault Retained: ${harvestResult.allocation.retained_principal_usd} · To Virtual
-                      Card: ${harvestResult.allocation.allocated_to_card_usd}
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-slate-400">
-                      Vibed Payment ID: {harvestResult.payment.id} · Pay{' '}
-                      {harvestResult.payment.pay_amount} USDC
-                    </div>
+        {/* COL 3: Mockup #3 Buy/Sell Card with Signature Auto-Harvest Slider */}
+        <div className="obsidian-card flex flex-col justify-between rounded-2xl p-5 xl:col-span-3">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#070a0f] p-1">
+              <button
+                onClick={() => {
+                  setSide('buy');
+                  setQuote(null);
+                }}
+                className={`rounded-lg py-2 text-xs font-bold transition ${
+                  side === 'buy' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
+                }`}
+              >
+                Buy
+              </button>
+              <button
+                onClick={() => {
+                  setSide('sell');
+                  setQuote(null);
+                }}
+                className={`rounded-lg py-2 text-xs font-bold transition ${
+                  side === 'sell' ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400'
+                }`}
+              >
+                Sell
+              </button>
+            </div>
+
+            {/* You Pay Box */}
+            <div className="rounded-xl border border-[#1d2734] bg-[#070a0f] p-3.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>You Pay</span>
+                <span className="font-mono">{side === 'buy' ? 'USDC (Solana)' : tokenDetail?.symbol}</span>
+              </div>
+              {side === 'buy' ? (
+                <>
+                  <input
+                    type="number"
+                    value={usdInput}
+                    onChange={(e) => setUsdInput(e.target.value)}
+                    className="mt-1.5 w-full bg-transparent font-mono text-2xl font-bold text-white focus:outline-none"
+                  />
+                  <div className="mt-2 flex gap-1.5">
+                    {[10, 25, 100, 500].map((v) => (
+                      <button
+                        key={v}
+                        onClick={() => setUsdInput(String(v))}
+                        className="rounded-md border border-[#1f2937] bg-[#111722] px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:text-white"
+                      >
+                        ${v}
+                      </button>
+                    ))}
                   </div>
-                )}
+                </>
+              ) : (
+                <input
+                  type="number"
+                  value={tokenSellInput}
+                  onChange={(e) => setTokenSellInput(e.target.value)}
+                  className="mt-1.5 w-full bg-transparent font-mono text-2xl font-bold text-white focus:outline-none"
+                />
+              )}
+            </div>
+
+            {/* You Receive Box */}
+            <div className="rounded-xl border border-[#1d2734] bg-[#070a0f] p-3.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>You Receive (Est.)</span>
+                <span className="font-mono">{side === 'buy' ? tokenDetail?.symbol : 'USDC'}</span>
+              </div>
+              <div className="mt-1.5 font-mono text-lg font-bold text-emerald-300">
+                {formattedOut || 'Click Quote to preview'}
+              </div>
+              {feeUsd && (
+                <div className="mt-1 font-mono text-[10px] text-slate-500">
+                  Total fee: ${feeUsd} USDC · Route: {(quote?.route || ['Solana DEX']).join(' → ')}
+                </div>
+              )}
+            </div>
+
+            {/* Signature Mockup #3 Highlighted Auto-Harvest Profit Slider */}
+            <div className="rounded-xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/12 to-emerald-500/5 p-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-semibold leading-snug text-white">
+                  Send <span className="text-emerald-300">{harvestPct}%</span> of profit straight to
+                  my DenPay Virtual Card
+                </div>
+                <input
+                  type="checkbox"
+                  checked={harvestEnabled}
+                  onChange={(e) => setHarvestEnabled(e.target.checked)}
+                  className="mt-0.5 size-4 accent-emerald-400"
+                />
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={70}
+                step={5}
+                value={harvestPct}
+                onChange={(e) => setHarvestPct(Number(e.target.value))}
+                className="mt-3 w-full accent-emerald-400"
+              />
+              <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-400">
+                <span>{100 - harvestPct}% Locked Principal</span>
+                <span className="text-emerald-300">{harvestPct}% → Virtual Card</span>
               </div>
             </div>
 
-            {/* Forensics: Top Holders + Latest Trades */}
-            <div className="space-y-4 lg:col-span-6">
-              {/* Top Holders Concentration Risk */}
-              <div className="rounded-2xl border border-[#1a222d] bg-[#0b0f15] p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                    Top Holders Forensics
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                      top10Pct > 50
-                        ? 'bg-rose-500/15 text-rose-300'
-                        : top10Pct > 30
-                        ? 'bg-amber-500/15 text-amber-300'
-                        : 'bg-emerald-500/15 text-emerald-300'
-                    }`}
-                  >
-                    <ShieldAlert className="size-3" />
-                    Top 10: {top10Pct.toFixed(1)}%
-                  </span>
-                </div>
-                <div className="mt-2.5 max-h-[150px] space-y-1.5 overflow-y-auto font-mono text-[11px]">
-                  {holders.length === 0 ? (
-                    <div className="text-slate-500">No holder data available.</div>
-                  ) : (
-                    holders.slice(0, 8).map((h, i) => (
-                      <div key={h.wallet + i} className="flex items-center justify-between">
-                        <span className="text-slate-400">
-                          #{i + 1} {h.wallet.slice(0, 5)}…{h.wallet.slice(-4)}
-                        </span>
-                        <span className="text-slate-200">{(h.pct ?? 0).toFixed(2)}%</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+            {/* Action Buttons */}
+            <div className="space-y-2">
+              <button
+                onClick={fetchQuote}
+                disabled={quoting || !selectedMint}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#243244] bg-[#111822] py-2.5 text-xs font-semibold text-white hover:bg-[#172231] disabled:opacity-50"
+              >
+                <ArrowDownUp className="size-3.5" />
+                {quoting ? 'Fetching Live Quote...' : 'Preview Live Quote'}
+              </button>
 
-              {/* Latest Trades Tape */}
-              <div className="rounded-2xl border border-[#1a222d] bg-[#0b0f15] p-4">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Latest On-Chain Trades
+              <button
+                onClick={executeSwap}
+                disabled={executing || !selectedMint}
+                className="w-full rounded-xl py-3 text-sm font-bold text-[#04110b] transition hover:opacity-90 disabled:opacity-50"
+                style={{ backgroundColor: side === 'buy' ? accent : '#fb7185' }}
+              >
+                {executing
+                  ? 'Signing Transaction...'
+                  : solanaWallet
+                  ? 'Swap Now'
+                  : 'Connect Wallet & Swap'}
+              </button>
+
+              <button
+                onClick={() => triggerHarvest(100)}
+                disabled={harvesting || !tokenDetail}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 py-2 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+              >
+                <Sparkles className="size-3.5" />
+                {harvesting
+                  ? 'Building Checkout...'
+                  : `Test Harvest: $100 Profit → $${harvestPct} Virtual Card`}
+              </button>
+            </div>
+
+            {tradeErr && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+                {tradeErr}
+              </div>
+            )}
+
+            {txSignature && (
+              <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="size-4" /> Confirmed!
+                </span>
+                <a
+                  href={`https://solscan.io/tx/${txSignature}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 underline"
+                >
+                  Solscan <ExternalLink className="size-3" />
+                </a>
+              </div>
+            )}
+
+            {harvestResult?.payment && (
+              <div className="rounded-xl border border-emerald-500/30 bg-[#07130e] p-3 text-xs">
+                <div className="font-semibold text-emerald-300">
+                  Profit Harvest Checkout Ready
                 </div>
-                <div className="mt-2.5 max-h-[180px] space-y-1.5 overflow-y-auto font-mono text-[11px]">
-                  {trades.length === 0 ? (
-                    <div className="text-slate-500">No recent trades available.</div>
-                  ) : (
-                    trades.slice(0, 12).map((tr, idx) => (
-                      <div key={tr.id || idx} className="flex items-center justify-between">
-                        <span
-                          className={`font-semibold uppercase ${
-                            tr.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {tr.side}
-                        </span>
-                        <span className="text-white">${(tr.usd ?? 0).toFixed(2)}</span>
-                        <span className="text-slate-400">{fmtPrice(tr.price)}</span>
-                        <a
-                          href={`https://solscan.io/tx/${tr.tx}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-sky-400 hover:underline"
-                        >
-                          tx ↗
-                        </a>
-                      </div>
-                    ))
-                  )}
+                <div className="mt-1 font-mono text-[11px] text-slate-300">
+                  Kept: ${harvestResult.allocation.retained_principal_usd} · Card: $
+                  {harvestResult.allocation.allocated_to_card_usd}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  Order {harvestResult.payment.id} · Pay {harvestResult.payment.pay_amount} USDC
                 </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>

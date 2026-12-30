@@ -6,7 +6,7 @@
   }
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #06080b;
+    background-color: #07090d;
     color: #eef2f6;
   }
   .font-mono {
@@ -14,13 +14,22 @@
   }
 }
 
-/* Institutional subtle scrollbars */
+.obsidian-card {
+  background: linear-gradient(180deg, rgba(16, 21, 29, 0.96) 0%, rgba(11, 15, 21, 0.98) 100%);
+  border: 1px solid #1b2430;
+}
+
+.titanium-card {
+  background: linear-gradient(135deg, #252b34 0%, #14181f 42%, #090c10 100%);
+  box-shadow: 0 24px 50px -15px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a0e14;
+  background: #07090d;
 }
 ::-webkit-scrollbar-thumb {
   background: #1f2937;

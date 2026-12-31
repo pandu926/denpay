@@ -3,7 +3,9 @@ mod error;
 mod routes;
 mod security;
 mod services;
+mod settlement;
 mod state;
+mod trades;
 mod workers;
 
 use std::net::SocketAddr;
@@ -53,7 +55,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     sqlx::migrate!("../../migrations").run(&db).await?;
-    tracing::info!("postgres_migrations_applied");
+    let live = cfg.is_live_mode();
+    if !matches!(cfg.vibed_mode.as_str(), "live" | "sandbox")
+        || (live
+            && (cfg.vibed_webhook_secret.expose().is_empty()
+                || !cfg.active_vibed_key().expose().starts_with("vbd_live_")))
+        || (!live && cfg.active_vibed_key().expose().starts_with("vbd_live_"))
+    {
+        return Err("Invalid mode or credentials".into());
+    }
+    let incompatible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM virtual_cards WHERE livemode!=$1 UNION ALL SELECT FROM payment_orders WHERE livemode!=$1 UNION ALL SELECT FROM users WHERE is_demo AND $1)").bind(live).fetch_one(&db).await?;
+    if incompatible {
+        return Err("Use separate databases for live and sandbox".into());
+    }
+    sqlx::query("INSERT INTO deployment_mode(live) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(live)
+        .execute(&db)
+        .await?;
+    if sqlx::query_scalar::<_, bool>("SELECT live FROM deployment_mode")
+        .fetch_one(&db)
+        .await?
+        != live
+    {
+        return Err("Database mode mismatch".into());
+    }
 
     let vibed = Arc::new(VibedClient::new(
         cfg.vibed_base_url.clone(),
@@ -103,12 +128,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let dist_dir = PathBuf::from(&cfg.frontend_dist_dir);
     let index_file = dist_dir.join("index.html");
-    let spa_service = ServeDir::new(&dist_dir).not_found_service(ServeFile::new(index_file));
+    let spa_service = ServeDir::new(&dist_dir).not_found_service(ServeFile::new(&index_file));
 
     let app = Router::new()
+        .route(
+            "/lending",
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/#lending") }),
+        )
+        .route(
+            "/lending/",
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/#lending") }),
+        )
+        .route_service("/demo", ServeFile::new(&index_file))
+        .route_service("/demo/", ServeFile::new(&index_file))
+        .route_service("/benchmarks", ServeFile::new(&index_file))
+        .route_service("/benchmarks/", ServeFile::new(&index_file))
+        .route("/api/demo", axum::routing::get(routes::demo::preview))
         .merge(routes::telemetry::router())
         .merge(routes::auth::router())
         .merge(routes::vault::router())
+        .merge(routes::lending::router())
         .merge(routes::cards::router())
         .merge(routes::bridge::router())
         .merge(routes::webhooks::router())

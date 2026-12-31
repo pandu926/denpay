@@ -61,8 +61,10 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
-        let _ = dotenvy::from_path("/root/vibed/.env");
-        let _ = dotenvy::dotenv();
+        if std::env::var("APP_ENV").as_deref() != Ok("test") {
+            let _ = dotenvy::from_path("/root/vibed/.env");
+            let _ = dotenvy::dotenv();
+        }
 
         let env_or = |k: &str, def: &str| std::env::var(k).unwrap_or_else(|_| def.to_string());
         let env_req = |k: &str| {
@@ -97,10 +99,7 @@ impl AppConfig {
             ),
 
             solana_rpc_primary: env_or("SOLANA_RPC_PRIMARY", "https://api.mainnet-beta.solana.com"),
-            solana_rpc_fallback: env_or(
-                "SOLANA_RPC_FALLBACK",
-                "https://solana-rpc.publicnode.com",
-            ),
+            solana_rpc_fallback: env_or("SOLANA_RPC_FALLBACK", "https://solana-rpc.publicnode.com"),
             denpay_token_mint: env_or("DENPAY_TOKEN_MINT", ""),
 
             telegram_bot_token: SecretString::new(env_or("TELEGRAM_BOT_TOKEN", "")),

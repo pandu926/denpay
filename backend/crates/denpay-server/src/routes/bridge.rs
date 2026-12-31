@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/bridge/chains", get(list_chains))
         .route("/api/bridge/quote", post(get_bridge_quote))
         .route("/api/bridge/card-ramp", post(create_card_ramp))
+        .route("/api/bridge/submitted", post(submitted))
         .route("/api/bridge/intents", get(list_intents))
 }
 
@@ -51,7 +52,9 @@ async fn get_bridge_quote(
     Json(req): Json<QuoteReq>,
 ) -> Result<Json<Value>, AppError> {
     if req.amount_usd < 5.0 || req.amount_usd > 100_000.0 {
-        return Err(AppError::BadRequest("amount_usd must be between $5 and $100,000".into()));
+        return Err(AppError::BadRequest(
+            "amount_usd must be between $5 and $100,000".into(),
+        ));
     }
     let amt = Decimal::from_f64(req.amount_usd).unwrap_or(dec!(50));
     let src_addr = req
@@ -97,9 +100,9 @@ async fn get_bridge_quote(
 struct CardRampReq {
     source_chain_id: u64,
     amount_usd: f64,
-    purpose: Option<String>,    // "card" or "topup"
+    purpose: Option<String>, // "card" or "topup"
     card_id: Option<String>,
-    card_type: Option<String>,  // "online" or "standard"
+    card_type: Option<String>, // "online" or "standard"
     source_address: Option<String>,
 }
 
@@ -113,10 +116,30 @@ async fn create_card_ramp(
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
     if req.amount_usd < 5.0 {
-        return Err(AppError::BadRequest("Minimum card load is $5 (online) or $10 (standard)".into()));
+        return Err(AppError::BadRequest(
+            "Minimum card load is $5 (online) or $10 (standard)".into(),
+        ));
     }
 
-    let purpose = req.purpose.as_deref().unwrap_or(if req.card_id.is_some() { "topup" } else { "card" });
+    let purpose = req.purpose.as_deref().unwrap_or(if req.card_id.is_some() {
+        "topup"
+    } else {
+        "card"
+    });
+    if BridgeAggregator::find_chain(req.source_chain_id).is_none()
+        || !matches!(purpose, "topup" | "card")
+        || (purpose == "card" && req.card_id.is_some())
+    {
+        return Err(AppError::BadRequest("Invalid route".into()));
+    }
+    if purpose == "topup" {
+        let own:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM virtual_cards WHERE user_id=$1 AND vibed_card_id=$2 AND NOT frozen)").bind(user.id).bind(&req.card_id).fetch_one(&state.db).await?;
+        if !own {
+            return Err(AppError::NotFound("Virtual card not found".into()));
+        }
+    } else if state.is_card_issuance_paused() {
+        return Err(AppError::Conflict("Issuance paused".into()));
+    }
     let mut pay_body = json!({
         "type": purpose,
         "amount_usd": req.amount_usd,
@@ -137,17 +160,18 @@ async fn create_card_ramp(
     let vibed_pay_id = pay_json
         .get("id")
         .and_then(|v| v.as_str())
-        .unwrap_or_default()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Conflict("Missing payment ID".into()))?
         .to_string();
-    let pay_amount = pay_json
-        .get("pay_amount")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or_else(|| Decimal::from_f64(req.amount_usd).unwrap_or(dec!(20)));
+    let pay_amount = crate::settlement::amount(&pay_json["pay_amount"])?;
+    if pay_amount <= Decimal::ZERO {
+        return Err(AppError::Conflict("Invalid payment target".into()));
+    }
     let pay_address = pay_json
         .get("pay_address")
         .and_then(|v| v.as_str())
-        .unwrap_or("So11111111111111111111111111111111111111112")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Conflict("No payment destination".into()))?
         .to_string();
 
     // Anti-underpaid exact output target (+0.35% safety buffer)
@@ -182,9 +206,10 @@ async fn create_card_ramp(
         .and_then(Decimal::from_f64)
         .unwrap_or(Decimal::ZERO);
 
-    let _ = sqlx::query(
-        "INSERT INTO payment_orders (id, user_id, vibed_payment_id, idempotency_key, livemode, purpose, vibed_card_id, amount_usd, price_usd, fee_usd, pay_amount_usdc, pay_address, checkout_url, solana_pay_url, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'waiting')",
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO payment_orders (id, user_id, vibed_payment_id, idempotency_key, livemode, purpose, vibed_card_id, amount_usd, price_usd, fee_usd, pay_amount_usdc, pay_address, checkout_url, solana_pay_url, status,card_type)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'waiting',$15)",
     )
     .bind(po_id)
     .bind(user.id)
@@ -200,11 +225,12 @@ async fn create_card_ramp(
     .bind(&pay_address)
     .bind(pay_json.get("checkout_url").and_then(|v| v.as_str()))
     .bind(pay_json.get("solana_pay_url").and_then(|v| v.as_str()))
-    .execute(&state.db)
-    .await;
+    .bind(req.card_type.as_deref())
+    .execute(&mut *tx)
+    .await?;
 
     if let Some(best) = routes.first() {
-        let _ = sqlx::query(
+        sqlx::query(
             "INSERT INTO cross_chain_intents (user_id, provider, source_chain_id, source_chain_name, source_token, amount_in, expected_usdc_out, destination_address, payment_order_id, status, eta_seconds, total_fee_usd)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'quoted', $10, $11)",
         )
@@ -219,10 +245,11 @@ async fn create_card_ramp(
         .bind(po_id)
         .bind(best.scored.eta_seconds as i32)
         .bind(best.scored.total_fee_usd)
-        .execute(&state.db)
-        .await;
+        .execute(&mut *tx)
+        .await?;
     }
 
+    tx.commit().await?;
     state.emit_telemetry(
         "bridge",
         "Direct-to-Virtual-Card Cross-Chain Ramp Built",
@@ -254,7 +281,7 @@ async fn list_intents(
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
     let rows = sqlx::query(
-        "SELECT id, provider, source_chain_id, source_chain_name, source_token, amount_in, expected_usdc_out, destination_address, status, eta_seconds, total_fee_usd, created_at
+        "SELECT id,source_tx_hash, provider, source_chain_id, source_chain_name, source_token, amount_in, expected_usdc_out, destination_address, status, eta_seconds, total_fee_usd, created_at
          FROM cross_chain_intents WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20",
     )
     .bind(user.id)
@@ -266,6 +293,7 @@ async fn list_intents(
         .map(|r| {
             json!({
                 "id": r.get::<Uuid, _>("id"),
+                "source_tx_hash":r.get::<Option<String>,_>("source_tx_hash"),
                 "provider": r.get::<String, _>("provider"),
                 "source_chain_id": r.get::<i64, _>("source_chain_id"),
                 "source_chain_name": r.get::<String, _>("source_chain_name"),
@@ -282,4 +310,29 @@ async fn list_intents(
         .collect();
 
     Ok(Json(json!({ "intents": intents })))
+}
+
+#[derive(Deserialize)]
+struct Submitted {
+    payment_id: String,
+    hash: String,
+}
+async fn submitted(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<Submitted>,
+) -> Result<Json<Value>, AppError> {
+    let user = resolve_user(&state, &jar, &headers).await?;
+    if req.hash.len() != 66
+        || !req.hash.starts_with("0x")
+        || !req.hash[2..].bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(AppError::BadRequest("Invalid EVM hash".into()));
+    }
+    let n=sqlx::query("UPDATE cross_chain_intents i SET source_tx_hash=$1,status=CASE WHEN i.status='quoted' THEN 'submitted' ELSE i.status END,updated_at=now() FROM payment_orders p WHERE p.id=i.payment_order_id AND p.user_id=$2 AND i.user_id=$2 AND p.vibed_payment_id=$3 AND (i.source_tx_hash IS NULL OR i.source_tx_hash=$1)").bind(&req.hash).bind(user.id).bind(&req.payment_id).execute(&state.db).await?;
+    if n.rows_affected() != 1 {
+        return Err(AppError::NotFound("Transfer not found".into()));
+    }
+    Ok(Json(json!({"recorded":true})))
 }

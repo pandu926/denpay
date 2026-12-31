@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { Navbar, TabKey } from './components/Navbar';
-import { AutopilotOSView } from './components/AutopilotOSView';
-import { TerminalView } from './components/TerminalView';
+
+import { Navbar, TabKey, tabs } from './components/Navbar';
+import { Overview } from './components/Overview';
+
 import { BridgeView } from './components/BridgeView';
 import { VaultView } from './components/VaultView';
 import { TelemetryView } from './components/TelemetryView';
@@ -15,8 +15,31 @@ import {
   signSolanaMessage,
 } from './lib/wallets';
 
+const LendingView = React.lazy(() => import('./components/LendingView'));
+const TerminalView = React.lazy(async () => ({
+  default: (await import('./components/TerminalView')).TerminalView,
+}));
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const currentTab = () => tabs.find(([id]) => id === location.hash.slice(1))?.[0] || 'overview';
+  const [activeTab, setActiveTab] = useState<TabKey>(currentTab);
+  const [section, setSection] = useState<'manage' | 'rules' | 'dca'>('manage');
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  function navigate(tab: TabKey, next: 'manage' | 'rules' | 'dca' = 'manage') {
+    setSection(next);
+    location.hash = tab;
+    setActiveTab(tab);
+    window.scrollTo(0, 0);
+  }
+  useEffect(() => {
+    const update = () => {
+      setActiveTab(currentTab());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
+  const [configError, setConfigError] = useState(false);
   const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
   const [terminalConfig, setTerminalConfig] = useState<TerminalConfig | null>(null);
 
@@ -33,41 +56,44 @@ export function App() {
   useEffect(() => {
     apiRequest<PublicConfig>('/api/config/public')
       .then((cfg) => setPublicConfig(cfg))
-      .catch(() => {});
+      .catch(() => setConfigError(true));
   }, []);
 
   const terminalClient = useMemo(() => {
-    const key =
-      publicConfig?.vibed_terminal_key || 'pk_term_723ad5da37ebaeb8d40b80de68b34538';
-    const base =
-      publicConfig?.vibed_terminal_base_url || 'https://vibed.cards/api/v1/terminal';
-    return new VibedTerminalClient(key, base);
+    return new VibedTerminalClient(
+      publicConfig?.vibed_terminal_key || '',
+      publicConfig?.vibed_terminal_base_url,
+    );
   }, [publicConfig]);
 
   useEffect(() => {
-    terminalClient
-      .getConfig()
-      .then((cfg) => {
-        setTerminalConfig(cfg);
-        if (cfg.accent_color) {
-          document.documentElement.style.setProperty('--denpay-accent', cfg.accent_color);
-        }
-      })
-      .catch(() => {});
+    if (publicConfig)
+      terminalClient
+        .getConfig()
+        .then(setTerminalConfig)
+        .catch(() => {});
   }, [terminalClient]);
 
+  const latest = React.useRef(0);
   const refreshAll = useCallback(async () => {
+    const request = ++latest.current;
     try {
       const [v, c, d] = await Promise.all([
         apiRequest<any>('/api/vault'),
         apiRequest<any>('/api/cards'),
         apiRequest<any>('/api/vault/dca'),
       ]);
+      if (request !== latest.current) return;
+      setFailed(false);
       setVaultData(v);
       setCards(c.cards || []);
       setDcaData(d);
     } catch {
-      // ignore during boot
+      if (request !== latest.current) return;
+      setVaultData(null);
+      setCards([]);
+      setDcaData(null);
+      setFailed(true);
     }
   }, []);
 
@@ -90,8 +116,7 @@ export function App() {
 
   const handleConnectSolana = async (adapter: SolanaWalletAdapter, withSiws: boolean) => {
     const { publicKey, provider } = await connectSolanaWallet(adapter);
-    setSolanaWallet(publicKey);
-    setSolanaProvider(provider);
+
     if (withSiws) {
       const nonceRes = await apiRequest<{ nonce: string; message: string }>('/api/auth/nonce', {
         method: 'POST',
@@ -110,14 +135,16 @@ export function App() {
       setSiwsAuthed(true);
       await refreshAll();
     }
+    setSolanaWallet(publicKey);
+    setSolanaProvider(provider);
   };
 
   const handleDisconnectSolana = async () => {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
     try {
       await solanaProvider?.disconnect?.();
-      await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
-      // ignore
+      /* Session already closed. */
     }
     setSolanaWallet(null);
     setSolanaProvider(null);
@@ -126,76 +153,104 @@ export function App() {
   };
 
   const handleConnectEvm = async () => {
-    try {
-      const addr = await connectEvmWallet();
-      setEvmWallet(addr);
-    } catch (e: any) {
-      alert(e?.message || 'Could not connect EVM wallet');
-    }
+    setEvmWallet(await connectEvmWallet());
   };
-
-  const accent = terminalConfig?.accent_color || '#22d39a';
-  const liveSol = vaultData?.live_market_telemetry;
-
+  const accent = '#c3f56a';
+  const sandbox = publicConfig?.vibed_mode === 'sandbox';
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-[#050507] text-[#f5f5f7]">
+    <div className="shell">
       <Navbar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        terminalConfig={terminalConfig}
-        solPrice={liveSol?.price_usd ? Number(liveSol.price_usd) : null}
-        solChange24h={liveSol?.change_24h_pct ? Number(liveSol.change_24h_pct) : null}
+        onSelectTab={navigate}
+        mode={publicConfig?.vibed_mode}
+        bot={publicConfig?.telegram_bot_username}
         solanaWallet={solanaWallet}
         siwsAuthed={siwsAuthed}
         onConnectSolana={handleConnectSolana}
         onDisconnectSolana={handleDisconnectSolana}
         evmWallet={evmWallet}
         onConnectEvm={handleConnectEvm}
+        modalOpen={open}
+        setModalOpen={setOpen}
       />
-
-      <main className="mx-auto w-full max-w-[1280px] px-4 py-6 pb-24 sm:px-6 lg:pb-12">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-          >
+      <main>
+        {failed && (
+          <div role="alert">
+            {publicConfig?.vibed_livemode && !siwsAuthed ? (
+              <button onClick={() => setOpen(true)}>Sign in to see balances</button>
+            ) : (
+              <>
+                Balances unavailable. <button onClick={refreshAll}>Retry</button>
+              </>
+            )}
+          </div>
+        )}
+        {!publicConfig ? (
+          configError ? (
+            <div role="alert">
+              Service unavailable. <button onClick={() => location.reload()}>Reload</button>
+            </div>
+          ) : (
+            <p className="text-sm text-gray-400">Loading account…</p>
+          )
+        ) : (
+          <React.Suspense fallback={<p>Loading…</p>}>
             {activeTab === 'overview' && (
-              <AutopilotOSView
-                accent={accent}
-                vaultData={vaultData}
+              <Overview
+                key={solanaWallet}
+                vault={vaultData}
+                card={cards[0]}
+                client={terminalClient}
+                wallet={solanaWallet}
+                navigate={navigate}
+                connect={() => setOpen(true)}
+                sandbox={sandbox}
+              />
+            )}
+            {activeTab === 'lending' && (
+              <LendingView
+                key={String(siwsAuthed) + solanaWallet}
+                wallet={siwsAuthed ? solanaWallet : null}
+                provider={solanaProvider}
+                connect={() => setOpen(true)}
                 cards={cards}
-                telemetryEvents={telemetryEvents}
-                onRefreshAll={refreshAll}
-                onNavigate={setActiveTab}
+                sandbox={sandbox}
               />
             )}
             {activeTab === 'terminal' && (
               <TerminalView
+                key={String(siwsAuthed) + solanaWallet}
+                signedIn={siwsAuthed}
+                verification={publicConfig.swap_verification}
+                sandbox={sandbox}
                 client={terminalClient}
                 terminalConfig={terminalConfig}
                 solanaWallet={solanaWallet}
                 solanaProvider={solanaProvider}
-                onRequireWallet={() => alert('Click "Connect" in the top right to trade.')}
+                onRequireWallet={() => setOpen(true)}
                 onHarvestCreated={() => refreshAll()}
               />
             )}
             {activeTab === 'bridge' && (
               <BridgeView
+                sandbox={sandbox}
                 accent={accent}
                 evmWallet={evmWallet}
                 solanaWallet={solanaWallet}
                 onConnectEvm={handleConnectEvm}
                 onCardSettled={() => {
                   refreshAll();
-                  setActiveTab('vault');
+                  navigate('vault');
                 }}
               />
             )}
             {activeTab === 'vault' && (
               <VaultView
+                signedIn={siwsAuthed}
+                verification={publicConfig.swap_verification}
+                key={String(siwsAuthed) + solanaWallet}
+                initialSection={section}
+                sandbox={sandbox}
                 accent={accent}
                 vaultData={vaultData}
                 cards={cards}
@@ -210,25 +265,10 @@ export function App() {
             {activeTab === 'telemetry' && (
               <TelemetryView telemetryEvents={telemetryEvents} publicConfig={publicConfig} />
             )}
-          </motion.div>
-        </AnimatePresence>
+          </React.Suspense>
+        )}
       </main>
-
-      <footer className="hidden border-t border-white/[0.06] py-6 text-xs text-[#5c606a] lg:block">
-        <div className="mx-auto flex max-w-[1280px] items-center justify-between px-6">
-          <span>
-            DenPay · Non-custodial interface on Solana · Virtual cards issued via Vibed
-          </span>
-          <button
-            onClick={() => setActiveTab('telemetry')}
-            className="font-mono text-[11px] hover:text-white"
-          >
-            System Status &amp; Audit →
-          </button>
-        </div>
-      </footer>
     </div>
   );
 }
-
 export default App;

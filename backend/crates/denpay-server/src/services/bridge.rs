@@ -47,7 +47,7 @@ pub struct BridgeAggregator {
 impl BridgeAggregator {
     pub fn new() -> Self {
         let http = Client::builder()
-            .timeout(Duration::from_secs(6))
+            .timeout(Duration::from_millis(3500))
             .user_agent("DenPay-Bridge/1.0")
             .build()
             .expect("bridge reqwest client");
@@ -228,7 +228,13 @@ impl BridgeAggregator {
 
         let out_dec = Decimal::from_f64(out_usd)?.round_dp(2);
         let fee_dec = (params.amount_usd - out_dec).max(Decimal::ZERO).round_dp(2);
-        let tx_req = v.pointer("/steps/0/items/0/data").cloned();
+        let tx_req = if v["steps"].as_array().is_some_and(|s| s.len() == 1)
+            && v["steps"][0]["id"] != "approve"
+        {
+            v.pointer("/steps/0/items/0/data").cloned()
+        } else {
+            None
+        };
 
         Some((
             BridgeRouteCandidate {
@@ -361,5 +367,38 @@ impl BridgeAggregator {
             latency_ms,
             None,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "explicit read-only quote sampling"]
+    async fn provider_sample() {
+        let agg = BridgeAggregator::new();
+        let chain = BridgeAggregator::find_chain(8453).unwrap();
+        let p = BridgeQuoteParams {
+            source_chain_id: 8453,
+            amount_usd: dec!(50),
+            source_address: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045".into(),
+            destination_solana_address: super::super::solana::SOL_WRAPPED_MINT.into(),
+        };
+        async fn timed<
+            F: std::future::Future<Output = Option<(BridgeRouteCandidate, u64, Option<Value>)>>,
+        >(
+            name: &str,
+            f: F,
+        ) -> Value {
+            let t = Instant::now();
+            let quote = f.await;
+            json!({"provider":name,"ms":t.elapsed().as_millis(),"output":quote.map(|q|q.0.expected_usdc_out)})
+        }
+        let (a, b, c) = tokio::join!(
+            timed("Relay", agg.quote_relay(&chain, &p, "50000000")),
+            timed("LI.FI", agg.quote_lifi(&chain, &p, "50000000")),
+            timed("deBridge", agg.quote_debridge(&chain, &p, "50000000"))
+        );
+        println!("PROVIDERS={}", json!([a, b, c]));
     }
 }

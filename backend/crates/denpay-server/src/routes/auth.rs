@@ -70,6 +70,9 @@ pub async fn resolve_user(
         }
     }
 
+    if state.config.is_live_mode() {
+        return Err(AppError::Unauthorized("Sign in with Solana".into()));
+    }
     // 2. Fallback to isolated Demo Session (only allowed if x-denpay-demo-id is provided)
     if let Some(demo_raw) = headers.get(DEMO_HEADER_NAME).and_then(|v| v.to_str().ok()) {
         let sanitized: String = demo_raw
@@ -88,7 +91,10 @@ pub async fn resolve_user(
     ))
 }
 
-pub async fn ensure_demo_user(state: &AppState, client_ref: &str) -> Result<ResolvedUser, AppError> {
+pub async fn ensure_demo_user(
+    state: &AppState,
+    client_ref: &str,
+) -> Result<ResolvedUser, AppError> {
     let existing = sqlx::query(
         "SELECT id, wallet_address, client_ref, is_demo, holder_tier FROM users WHERE client_ref = $1 AND is_demo = TRUE",
     )
@@ -123,10 +129,12 @@ pub async fn ensure_demo_user(state: &AppState, client_ref: &str) -> Result<Reso
     .await?;
     let actual_id: Uuid = row.get("id");
 
-    sqlx::query("INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(actual_id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(actual_id)
+    .execute(&state.db)
+    .await?;
 
     Ok(ResolvedUser {
         id: actual_id,
@@ -173,6 +181,11 @@ async fn create_nonce(
         Utc::now().to_rfc3339()
     );
 
+    sqlx::query("UPDATE auth_nonces SET signing_message=$1 WHERE nonce=$2")
+        .bind(&message)
+        .bind(&nonce)
+        .execute(&state.db)
+        .await?;
     Ok(Json(json!({
         "nonce": nonce,
         "message": message,
@@ -201,19 +214,23 @@ async fn verify_siws(
 
     // Consume nonce atomically (single-use)
     let consumed = sqlx::query(
-        "UPDATE auth_nonces SET used_at = NOW() WHERE nonce = $1 AND wallet_address = $2 AND used_at IS NULL AND expires_at > NOW() RETURNING nonce",
+        "UPDATE auth_nonces SET used_at = NOW() WHERE nonce = $1 AND wallet_address = $2 AND signing_message=$3 AND used_at IS NULL AND expires_at > NOW() RETURNING nonce",
     )
     .bind(&req.nonce)
-    .bind(wallet)
+    .bind(wallet).bind(&req.message)
     .fetch_optional(&state.db)
     .await?;
 
     if consumed.is_none() {
-        return Err(AppError::Unauthorized("Nonce invalid, expired, or already used".into()));
+        return Err(AppError::Unauthorized(
+            "Nonce invalid, expired, or already used".into(),
+        ));
     }
 
     if !verify_solana_siws(wallet, &req.message, &req.signature) {
-        return Err(AppError::Unauthorized("Invalid Solana Ed25519 signature".into()));
+        return Err(AppError::Unauthorized(
+            "Invalid Solana Ed25519 signature".into(),
+        ));
     }
 
     // Upsert user + read holder tier from Solana RPC
@@ -243,10 +260,12 @@ async fn verify_siws(
     .await?;
 
     let user_id: Uuid = user_row.get("id");
-    sqlx::query("INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(user_id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(&state.db)
+    .await?;
 
     let raw_token: String = {
         let mut rng = rand::thread_rng();
@@ -302,6 +321,9 @@ async fn verify_siws(
 }
 
 async fn init_demo_session(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    if state.config.is_live_mode() {
+        return Err(AppError::Forbidden("Demo unavailable in live mode".into()));
+    }
     let demo_id: String = {
         let mut rng = rand::thread_rng();
         let bytes: [u8; 8] = rng.r#gen();
@@ -347,7 +369,10 @@ async fn logout(
             .execute(&state.db)
             .await;
     }
-    Ok((jar.remove(Cookie::from(SESSION_COOKIE_NAME)), StatusCode::NO_CONTENT))
+    Ok((
+        jar.remove(Cookie::from(SESSION_COOKIE_NAME)),
+        StatusCode::NO_CONTENT,
+    ))
 }
 
 async fn create_telegram_link(
@@ -357,7 +382,11 @@ async fn create_telegram_link(
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
     let exp = (Utc::now() + Duration::minutes(10)).timestamp();
-    let tok = sign_telegram_link_token(state.config.session_secret.expose(), &user.id.to_string(), exp);
+    let tok = sign_telegram_link_token(
+        state.config.session_secret.expose(),
+        &user.id.to_string(),
+        exp,
+    );
     // Telegram deep-link start parameter accepts A-Z a-z 0-9 _ - (up to 64 chars) -> use short DB/base64 or hex!
     // Store short 24-char nonce mapping for clean Telegram /start payload
     let short_code: String = {

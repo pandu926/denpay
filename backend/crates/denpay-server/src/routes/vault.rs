@@ -6,8 +6,8 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use denpay_core::{
-    PrincipalShieldInput, RiskEvaluationInput, RiskState, compute_harvest_allocation,
-    compute_principal_shield, evaluate_risk_state,
+    PrincipalShieldInput, RiskEvaluationInput, RiskState, compute_principal_shield,
+    evaluate_risk_state,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -15,6 +15,7 @@ use rust_decimal_macros::dec;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::str::FromStr;
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/vault/sync-wallet", post(sync_wallet_portfolio))
         .route("/api/vault/simulate-crash", post(simulate_market_shock))
         .route("/api/vault/recover", post(confirm_recovery))
+        .route("/api/vault/swaps", post(record_swap))
         .route("/api/vault/harvest", post(harvest_alpha_to_card))
         .route("/api/vault/dca", get(get_dca_queue))
         .route("/api/vault/dca/execute", post(mark_dca_executed))
@@ -69,10 +71,12 @@ async fn get_vault(
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
 
-    sqlx::query("INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(user.id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(user.id)
+    .execute(&state.db)
+    .await?;
 
     let row = sqlx::query(
         "SELECT principal_floor_usd, safety_buffer_pct, max_drawdown_pct, harvest_split_to_card_pct,
@@ -88,7 +92,15 @@ async fn get_vault(
     let safety_buffer: Decimal = row.get("safety_buffer_pct");
     let max_dd: Decimal = row.get("max_drawdown_pct");
     let harvest_split: Decimal = row.get("harvest_split_to_card_pct");
-    let equity: Decimal = row.get("last_equity_usd");
+    let equity: Decimal = if state.config.is_live_mode() {
+        let wallet = user
+            .wallet_address
+            .as_deref()
+            .ok_or_else(|| AppError::Unauthorized("Sign in to load balances".into()))?;
+        state.solana.finalized_usdc(wallet, 0).await?
+    } else {
+        row.get("last_equity_usd")
+    };
     let peak: Decimal = row.get("peak_equity_usd");
     let risk_state_str: String = row.get("risk_state");
 
@@ -107,7 +119,11 @@ async fn get_vault(
     };
 
     // Fetch live SOL OHLCV realized volatility from Vibed Terminal API!
-    let live_market = state.terminal_intel.analyze_token_risk(SOL_WRAPPED_MINT).await.ok();
+    let live_market = state
+        .terminal_intel
+        .analyze_token_risk(SOL_WRAPPED_MINT)
+        .await
+        .ok();
     let live_vol = live_market
         .as_ref()
         .map(|m| m.realized_volatility_pct)
@@ -299,7 +315,10 @@ async fn sync_wallet_portfolio(
         drawdown_pct: Decimal::ZERO,
     });
 
-    if req.apply_to_vault.unwrap_or(false) && total_usd > Decimal::ZERO {
+    if !state.config.is_live_mode()
+        && req.apply_to_vault.unwrap_or(false)
+        && total_usd > Decimal::ZERO
+    {
         let _ = sqlx::query(
             "UPDATE vault_profiles SET principal_floor_usd = $1, last_equity_usd = $2, peak_equity_usd = $2, updated_at = NOW() WHERE user_id = $3",
         )
@@ -362,6 +381,27 @@ async fn update_vault_config(
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
 
+    if (state.config.is_live_mode() && req.portfolio_equity_usd.is_some())
+        || req
+            .principal_floor_usd
+            .is_some_and(|x| !(0.0..=1e12).contains(&x))
+        || req
+            .safety_buffer_pct
+            .is_some_and(|x| !(0.0..=1.0).contains(&x))
+        || req
+            .harvest_split_to_card_pct
+            .is_some_and(|x| !(0.0..=0.5).contains(&x))
+        || req
+            .max_drawdown_pct
+            .is_some_and(|x| !(0.0..=1.0).contains(&x))
+        || req
+            .spend_dca_cashback_pct
+            .is_some_and(|x| !(0.0..=1.0).contains(&x))
+    {
+        return Err(AppError::BadRequest(
+            "Invalid reserve or allocation settings".into(),
+        ));
+    }
     let to_dec = |v: Option<f64>| v.and_then(Decimal::from_f64);
     sqlx::query(
         "UPDATE vault_profiles SET
@@ -417,6 +457,9 @@ async fn simulate_market_shock(
     headers: HeaderMap,
     Json(req): Json<MarketShockReq>,
 ) -> Result<Json<Value>, AppError> {
+    if state.config.is_live_mode() {
+        return Err(AppError::Forbidden("Simulation disabled".into()));
+    }
     let user = resolve_user(&state, &jar, &headers).await?;
     let shock = Decimal::from_f64(req.shock_pct.clamp(-0.75, 1.50)).unwrap_or(dec!(-0.25));
 
@@ -435,7 +478,9 @@ async fn simulate_market_shock(
     let peak: Decimal = row.get("peak_equity_usd");
     let base_eq = peak.max(dec!(1220.00));
 
-    let new_equity = (base_eq * (Decimal::ONE + shock)).max(dec!(50.00)).round_dp(2);
+    let new_equity = (base_eq * (Decimal::ONE + shock))
+        .max(dec!(50.00))
+        .round_dp(2);
     let new_peak = peak.max(new_equity);
 
     let eval = evaluate_risk_state(&RiskEvaluationInput {
@@ -488,7 +533,10 @@ async fn simulate_market_shock(
                 state.emit_telemetry(
                     "risk_engine",
                     "Circuit Breaker Auto-Freeze Executed",
-                    format!("Vibed POST /cards/{vcid}/freeze ({}ms) — {}", meta.latency_ms, eval.reason),
+                    format!(
+                        "Vibed POST /cards/{vcid}/freeze ({}ms) — {}",
+                        meta.latency_ms, eval.reason
+                    ),
                     "alert",
                     Some(meta.latency_ms),
                     Some(true),
@@ -555,6 +603,9 @@ async fn confirm_recovery(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
+    if state.config.is_live_mode() {
+        return Err(AppError::Forbidden("Simulation disabled".into()));
+    }
     let user = resolve_user(&state, &jar, &headers).await?;
 
     let row = sqlx::query(
@@ -639,15 +690,44 @@ async fn confirm_recovery(
 }
 
 #[derive(Deserialize)]
-struct HarvestReq {
-    source_mint: String,
-    source_symbol: String,
-    gross_profit_usd: f64,
-    split_to_card_pct: Option<f64>,
-    vibed_card_id: Option<String>,
-    solana_swap_signature: Option<String>,
+struct RecordReq {
+    mint: String,
+    signature: String,
+}
+async fn record_swap(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<RecordReq>,
+) -> Result<Json<Value>, AppError> {
+    let user = resolve_user(&state, &jar, &headers).await?;
+    let wallet = user
+        .wallet_address
+        .as_deref()
+        .ok_or_else(|| AppError::Unauthorized("Sign in to record trades".into()))?;
+    let fill = state
+        .solana
+        .finalized_fill(wallet, &req.mint, &req.signature)
+        .await?;
+    let mut db = state.db.begin().await?;
+    sqlx::query("SELECT id FROM vault_profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(user.id)
+        .fetch_one(&mut *db)
+        .await?;
+    if let Some(row)=sqlx::query("SELECT basis,realized,eligible,slot,usdc_delta FROM verified_swaps WHERE signature=$1 AND user_id=$2 AND mint=$3").bind(&req.signature).bind(user.id).bind(&req.mint).fetch_optional(&mut *db).await?{
+ return Ok(Json(json!({"basis":row.get::<Decimal,_>("basis").abs(),"realized":row.get::<Decimal,_>("realized"),"eligible":row.get::<Decimal,_>("eligible"),"slot":row.get::<i64,_>("slot"),"usdc":row.get::<Decimal,_>("usdc_delta")})))
+ }
+    let result = crate::trades::book(&mut db, user.id, &req.mint, &req.signature, &fill).await?;
+    db.commit().await?;
+    Ok(Json(result))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarvestReq {
+    signature: String,
+    split_to_card_pct: Decimal,
+}
 async fn harvest_alpha_to_card(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -655,147 +735,95 @@ async fn harvest_alpha_to_card(
     Json(req): Json<HarvestReq>,
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
-    let gross = Decimal::from_f64(req.gross_profit_usd)
-        .ok_or_else(|| AppError::BadRequest("Invalid gross_profit_usd".into()))?;
-    let split = Decimal::from_f64(req.split_to_card_pct.unwrap_or(0.35)).unwrap_or(dec!(0.35));
-
-    let alloc = compute_harvest_allocation(gross, split, dec!(9.00));
-    if !alloc.meets_card_min_topup {
-        return Err(AppError::BadRequest(format!(
-            "Card harvest share (${}) is below Vibed's $9.00 top-up minimum. Increase profit or split percentage.",
-            alloc.allocated_to_card_usd
-        )));
+    let wallet = user
+        .wallet_address
+        .as_deref()
+        .ok_or_else(|| AppError::Unauthorized("Sign in to use verified profit".into()))?;
+    let sig = &req.signature;
+    let swap=sqlx::query("SELECT slot,mint,eligible FROM verified_swaps WHERE signature=$1 AND user_id=$2 AND usdc_delta>0").bind(sig).bind(user.id).fetch_optional(&state.db).await?.ok_or_else(||AppError::NotFound("Verified sale required".into()))?;
+    let gross: Decimal = swap.get("eligible");
+    let debt = if state.config.is_live_mode() {
+        super::lending::debt_allowance(wallet).await?
+    } else {
+        Decimal::ZERO
+    };
+    let cash = state
+        .solana
+        .finalized_usdc(wallet, swap.get("slot"))
+        .await?;
+    let mut tx = state.db.begin().await?;
+    let v = sqlx::query("SELECT * FROM vault_profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if v.get::<String, _>("risk_state") != "healthy"
+        || req.split_to_card_pct <= Decimal::ZERO
+        || req.split_to_card_pct > dec!(0.5).min(v.get("harvest_split_to_card_pct"))
+    {
+        return Err(AppError::Conflict(
+            "Check the risk state and card allocation rule".into(),
+        ));
     }
-
-    let target_card_id: Option<String> = if let Some(cid) = req.vibed_card_id {
-        sqlx::query_scalar(
-            "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 AND vibed_card_id = $2",
-        )
-        .bind(user.id)
-        .bind(&cid)
-        .fetch_optional(&state.db)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await?
-    };
-
-    let amount_f = alloc
-        .allocated_to_card_usd
-        .to_string()
-        .parse::<f64>()
-        .unwrap_or(10.0);
-    let idem = format!("harvest-{}-{}", user.id, Uuid::new_v4());
-
-    let (pay_body, purpose) = if let Some(vcid) = &target_card_id {
-        (
-            json!({
-                "type": "topup",
-                "card_id": vcid,
-                "amount_usd": amount_f,
-                "client_ref": user.client_ref
-            }),
-            "topup",
-        )
-    } else {
-        (
-            json!({
-                "type": "card",
-                "card_type": "online",
-                "amount_usd": amount_f.max(10.0),
-                "name": "DenPay Alpha Virtual Card",
-                "client_ref": user.client_ref
-            }),
-            "card",
-        )
-    };
-
-    let (pay_json, meta) = state.vibed.create_payment(pay_body, &idem).await?;
-    let vibed_pay_id = pay_json
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let pay_amount = pay_json
-        .get("pay_amount")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or(alloc.allocated_to_card_usd);
-    let price_usd = pay_json
-        .get("price_usd")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or(pay_amount);
-    let fee_usd = pay_json
-        .get("fee_usd")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or(Decimal::ZERO);
-    let pay_addr = pay_json
-        .get("pay_address")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let checkout_url = pay_json.get("checkout_url").and_then(|v| v.as_str());
-    let solana_pay_url = pay_json.get("solana_pay_url").and_then(|v| v.as_str());
-
-    let po_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO payment_orders (id, user_id, vibed_payment_id, idempotency_key, livemode, purpose, vibed_card_id, amount_usd, price_usd, fee_usd, pay_amount_usdc, pay_address, checkout_url, solana_pay_url, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'waiting')",
+    let pending:Decimal=sqlx::query_scalar("SELECT COALESCE(sum(coalesce(p.pay_amount_usdc,h.amount*1.10)),0) FROM harvest_reservations h LEFT JOIN payment_orders p ON p.id=h.payment_id WHERE h.user_id=$1 AND h.signature!=$2 AND (p.status IS NULL OR p.status IN ('waiting','paid','processing'))").bind(user.id).bind(sig).fetch_one(&mut *tx).await?;
+    let floor: Decimal = v.get("principal_floor_usd");
+    let buffer: Decimal = v.get("safety_buffer_pct");
+    let excess = (cash - debt - floor * (Decimal::ONE + buffer) - pending).max(Decimal::ZERO);
+    let net: Decimal =
+        sqlx::query_scalar("SELECT COALESCE(sum(realized),0) FROM verified_swaps WHERE user_id=$1")
+            .bind(user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let spent:Decimal=sqlx::query_scalar("SELECT COALESCE(sum(p.pay_amount_usdc),0) FROM harvest_reservations h JOIN payment_orders p ON p.id=h.payment_id WHERE h.user_id=$1 AND p.status='completed'").bind(user.id).fetch_one(&mut *tx).await?;
+    let limit = gross
+        .min(excess)
+        .min((net - spent - pending).max(Decimal::ZERO));
+    let amount = (limit * req.split_to_card_pct).trunc_with_scale(2);
+    if amount < dec!(9) {
+        return Err(AppError::Conflict(
+            "Verified profit or USDC above your protected target is too low for a $9 top-up".into(),
+        ));
+    }
+    let card:String=sqlx::query_scalar("SELECT vibed_card_id FROM virtual_cards WHERE user_id=$1 AND status='active' AND NOT frozen AND NOT activation_pending ORDER BY created_at DESC LIMIT 1").bind(user.id).fetch_optional(&mut *tx).await?.ok_or_else(||AppError::Conflict("An active virtual card is required".into()))?;
+    let reservation=sqlx::query("INSERT INTO harvest_reservations(signature,user_id,amount,card_id) VALUES($1,$2,$3,$4) ON CONFLICT(signature) DO UPDATE SET signature=EXCLUDED.signature RETURNING amount,card_id,payment_id").bind(sig).bind(user.id).bind(amount).bind(&card).fetch_one(&mut *tx).await?;
+    if reservation.get::<Option<Uuid>, _>("payment_id").is_some()
+        || reservation.get::<Decimal, _>("amount") != amount
+        || reservation.get::<String, _>("card_id") != card
+    {
+        return Err(AppError::Conflict(
+            "This sale is already reserved. Check Payments.".into(),
+        ));
+    }
+    tx.commit().await?;
+    let idem = format!("harvest-{}", crate::security::sha256_hex(sig));
+    let (pay,meta)=state.vibed.create_payment(json!({"type":"topup","card_id":card,"client_ref":user.client_ref,"amount_usd":serde_json::Number::from_str(&amount.to_string()).map_err(|_|AppError::BadRequest("Invalid amount".into()))?}),&idem).await?;
+    let due = crate::settlement::amount(&pay["pay_amount"])?;
+    if due < amount || due > limit || due > amount * dec!(1.10) {
+        return Err(AppError::Conflict(
+            "Checkout exceeds permitted amount including fees".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    let recorded: Option<Uuid> = sqlx::query_scalar(
+        "SELECT payment_id FROM harvest_reservations WHERE signature=$1 FOR UPDATE",
     )
-    .bind(po_id)
-    .bind(user.id)
-    .bind(&vibed_pay_id)
-    .bind(&idem)
-    .bind(state.vibed.is_livemode())
-    .bind(purpose)
-    .bind(&target_card_id)
-    .bind(alloc.allocated_to_card_usd)
-    .bind(price_usd)
-    .bind(fee_usd)
-    .bind(pay_amount)
-    .bind(pay_addr)
-    .bind(checkout_url)
-    .bind(solana_pay_url)
-    .execute(&state.db)
+    .bind(sig)
+    .fetch_one(&mut *tx)
     .await?;
-
-    sqlx::query(
-        "INSERT INTO harvest_events (user_id, source_mint, source_symbol, gross_profit_usd, retained_principal_usd, allocated_to_card_usd, solana_swap_signature, payment_order_id, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'payment_created')",
-    )
-    .bind(user.id)
-    .bind(&req.source_mint)
-    .bind(&req.source_symbol)
-    .bind(alloc.gross_profit_usd)
-    .bind(alloc.retained_principal_usd)
-    .bind(alloc.allocated_to_card_usd)
-    .bind(&req.solana_swap_signature)
-    .bind(po_id)
-    .execute(&state.db)
-    .await?;
-
-    state.emit_telemetry(
-        "harvester",
-        "Alpha Harvested → Vibed Virtual Card Checkout",
-        format!(
-            "${} profit from {} split: ${} retained in Principal Vault, ${} routed to Vibed payment {}",
-            alloc.gross_profit_usd, req.source_symbol, alloc.retained_principal_usd, alloc.allocated_to_card_usd, vibed_pay_id
-        ),
-        "ok",
-        Some(meta.latency_ms),
-        Some(true),
-    );
-
-    Ok(Json(json!({
-        "allocation": alloc,
-        "payment": pay_json,
-        "meta": meta
-    })))
+    if recorded.is_some() {
+        return Err(AppError::Conflict(
+            "Payment already created. Check Payments.".into(),
+        ));
+    }
+    let id:Uuid=sqlx::query_scalar("INSERT INTO payment_orders(user_id,vibed_payment_id,idempotency_key,livemode,purpose,vibed_card_id,amount_usd,price_usd,fee_usd,pay_amount_usdc,pay_address,checkout_url,solana_pay_url) VALUES($1,$2,$3,$4,'topup',$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id")
+ .bind(user.id).bind(pay["id"].as_str()).bind(idem).bind(state.config.is_live_mode()).bind(&card).bind(amount).bind(crate::settlement::amount(&pay["price_usd"])?).bind(due-amount).bind(due).bind(pay["pay_address"].as_str()).bind(pay["checkout_url"].as_str()).bind(pay["solana_pay_url"].as_str()).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE harvest_reservations SET payment_id=$1 WHERE signature=$2")
+        .bind(id)
+        .bind(sig)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO harvest_events(user_id,source_mint,source_symbol,gross_profit_usd,retained_principal_usd,allocated_to_card_usd,solana_swap_signature,payment_order_id,status) VALUES($1,$2,'SPL',$3,$4,$5,$6,$7,'payment_created')").bind(user.id).bind(swap.get::<String,_>("mint")).bind(gross).bind(gross-due).bind(amount).bind(sig).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"payment":pay,"meta":meta,"allocated":amount})))
 }
 
 async fn get_dca_queue(
@@ -806,7 +834,7 @@ async fn get_dca_queue(
     let user = resolve_user(&state, &jar, &headers).await?;
     let rows = sqlx::query(
         "SELECT id, target_mint, target_symbol, accrued_usd, source_type, status, execution_signature, created_at
-         FROM dca_queue WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+         FROM dca_queue WHERE user_id = $1 ORDER BY (status='executed'),created_at DESC LIMIT 100",
     )
     .bind(user.id)
     .fetch_all(&state.db)
@@ -844,9 +872,10 @@ async fn get_dca_queue(
 #[derive(Deserialize)]
 struct ExecuteDcaReq {
     signature: Option<String>,
-    on_chain: Option<bool>,
+    ids: Vec<Uuid>,
+    mint: String,
+    on_chain: bool,
 }
-
 async fn mark_dca_executed(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -854,36 +883,78 @@ async fn mark_dca_executed(
     Json(req): Json<ExecuteDcaReq>,
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
-    let is_onchain = req.on_chain.unwrap_or(false) && req.signature.is_some();
+    if req.ids.is_empty() || req.ids.len() > 100 {
+        return Err(AppError::BadRequest("Choose a pending batch".into()));
+    }
+    let fill = if req.on_chain {
+        let wallet = user
+            .wallet_address
+            .as_deref()
+            .ok_or_else(|| AppError::Unauthorized("Sign in before buying".into()))?;
+        Some(
+            state
+                .solana
+                .finalized_fill(
+                    wallet,
+                    &req.mint,
+                    req.signature.as_deref().unwrap_or_default(),
+                )
+                .await?,
+        )
+    } else {
+        if state.config.is_live_mode() || req.signature.is_some() {
+            return Err(AppError::Forbidden("Simulation disabled".into()));
+        }
+        None
+    };
     let sig = req
         .signature
-        .unwrap_or_else(|| format!("sim_dca_{}", &Uuid::new_v4().to_string()[..12]));
-
-    let updated = sqlx::query(
-        "UPDATE dca_queue SET status = 'executed', execution_signature = $1, executed_at = NOW()
-         WHERE user_id = $2 AND status IN ('accumulating', 'ready')",
-    )
-    .bind(&sig)
-    .bind(user.id)
-    .execute(&state.db)
-    .await?;
-
-    state.emit_telemetry(
-        "dca_flywheel",
-        if is_onchain {
-            "On-Chain Spend-to-DCA Executed (Solana)"
-        } else {
-            "Spend-to-DCA Batch Executed (Sandbox)"
-        },
-        format!("Settled {} accrued round-up entries (tx: {sig})", updated.rows_affected()),
-        "ok",
-        None,
-        Some(true),
-    );
-
-    Ok(Json(json!({
-        "executed_rows": updated.rows_affected(),
-        "signature": sig,
-        "on_chain": is_onchain
-    })))
+        .unwrap_or_else(|| format!("simulation-{}", Uuid::new_v4()));
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT id FROM vault_profiles WHERE user_id=$1 FOR UPDATE")
+        .bind(user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if req.on_chain {
+        let executed=sqlx::query_scalar::<_,Uuid>("SELECT id FROM dca_queue WHERE user_id=$1 AND target_mint=$2 AND execution_signature=$3 AND status='executed'")
+            .bind(user.id).bind(&req.mint).bind(&sig).fetch_all(&mut *tx).await?;
+        if !executed.is_empty()
+            && executed.len() == req.ids.len()
+            && executed.iter().all(|id| req.ids.contains(id))
+        {
+            return Ok(Json(
+                json!({"executed_rows":executed.len(),"signature":sig,"on_chain":true,"duplicate":true}),
+            ));
+        }
+    }
+    let rows=sqlx::query("SELECT accrued_usd,created_at FROM dca_queue WHERE id=ANY($1) AND user_id=$2 AND target_mint=$3 AND status!='executed' FOR UPDATE").bind(&req.ids).bind(user.id).bind(&req.mint).fetch_all(&mut *tx).await?;
+    let total: Decimal = rows
+        .iter()
+        .map(|r| r.get::<Decimal, _>("accrued_usd"))
+        .sum();
+    if rows.len() != req.ids.len() || total < Decimal::ONE {
+        return Err(AppError::Conflict(
+            "Pending batch changed or below $1".into(),
+        ));
+    }
+    if let Some(f) = fill {
+        if f.qty <= Decimal::ZERO
+            || -f.usd != total
+            || rows.iter().any(|r| {
+                r.get::<chrono::DateTime<chrono::Utc>, _>("created_at")
+                    .timestamp()
+                    > f.timestamp
+            })
+        {
+            return Err(AppError::Conflict(
+                "Purchase does not match the selected batch".into(),
+            ));
+        }
+        crate::trades::book(&mut tx, user.id, &req.mint, &sig, &f).await?;
+    }
+    let result=sqlx::query("UPDATE dca_queue SET status='executed',execution_signature=$1,executed_at=now() WHERE id=ANY($2) AND user_id=$3").bind(&sig).bind(&req.ids).bind(user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"executed_rows":result.rows_affected(),"signature":sig,"on_chain":req.on_chain}),
+    ))
 }

@@ -1,4 +1,4 @@
-import { Transaction, VersionedTransaction } from '@solana/web3.js';
+import type { Transaction, VersionedTransaction } from '@solana/web3.js';
 
 export type SolanaWalletId = 'phantom' | 'solflare' | 'backpack';
 
@@ -110,6 +110,7 @@ export async function signBase64SolanaTx(
   if (!provider?.signTransaction) {
     throw new Error('Connected wallet does not support signTransaction.');
   }
+  const { VersionedTransaction, Transaction } = await import('@solana/web3.js');
   const rawBytes = base64ToUint8Array(txBase64);
   let txObj: VersionedTransaction | Transaction;
   try {

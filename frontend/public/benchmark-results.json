@@ -1,0 +1,44 @@
+{
+  "measured": "2026-12-30T22:02:08.578951+00:00",
+  "scenarios": {
+    "principal": 10000,
+    "blocked": 6192,
+    "risk": 1000,
+    "frozen": 820
+  },
+  "providers": [
+    {
+      "ms": 231,
+      "output": "49.96",
+      "provider": "Relay"
+    },
+    {
+      "ms": 475,
+      "output": "49.88",
+      "provider": "LI.FI"
+    },
+    {
+      "ms": 112,
+      "output": "49.96",
+      "provider": "deBridge"
+    }
+  ],
+  "replays": 1000,
+  "checks": [
+    "Database and webhook mode isolation",
+    "Demo calculation and freeze",
+    "Invalid signature rejected",
+    "Rollback and retry",
+    "Single debit and accrual",
+    "Underpayment credit and bridge state",
+    "Single top-up and late failure ignored",
+    "Unknown router rejected",
+    "Verified cost basis",
+    "Principal floor enforced",
+    "Single harvest per sale",
+    "DCA amount and replay checks",
+    "Kamino interest baseline and share changes",
+    "LTV guard and four lending operations",
+    "Watch preferences and unverified top-up rejection"
+  ]
+}

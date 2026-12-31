@@ -97,6 +97,6 @@ pub fn score_bridge_routes(candidates: &[BridgeRouteCandidate]) -> Vec<ScoredBri
         })
         .collect();
 
-    scored.sort_by(|a, b| b.efficiency_score.cmp(&a.efficiency_score));
+    scored.sort_by_key(|r| std::cmp::Reverse(r.efficiency_score));
     scored
 }

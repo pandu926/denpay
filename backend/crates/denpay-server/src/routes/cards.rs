@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::settlement;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -8,7 +9,6 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::CookieJar;
-use denpay_core::{DcaConfig, compute_spend_dca};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal_macros::dec;
@@ -37,11 +37,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/cards/{card_id}/wallet-code", post(get_wallet_code))
         .route("/api/cards/{card_id}/freeze", post(freeze_card))
         .route("/api/cards/{card_id}/unfreeze", post(unfreeze_card))
-        .route("/api/cards/{card_id}/transactions", get(get_card_transactions))
+        .route(
+            "/api/cards/{card_id}/transactions",
+            get(get_card_transactions),
+        )
         .route("/api/cards/{card_id}/codes", get(get_card_codes))
         // Sandbox simulation controls (strictly disabled in livemode)
         .route("/api/sandbox/payments/{payment_id}/pay", post(sandbox_pay))
-        .route("/api/sandbox/cards/{card_id}/activate", post(sandbox_activate))
+        .route(
+            "/api/sandbox/cards/{card_id}/activate",
+            post(sandbox_activate),
+        )
         .route("/api/sandbox/cards/{card_id}/spend", post(sandbox_spend))
 }
 
@@ -115,8 +121,14 @@ async fn issue_card(
     // Sliding-window abuse guard (protects Vibed's global 429 limit)
     state
         .limiter
-        .check(&format!("issue_user:{}", user.id), 3, Duration::from_secs(60))
-        .map_err(|ra| AppError::RateLimited("Too many card requests. Wait a moment.".into(), Some(ra)))?;
+        .check(
+            &format!("issue_user:{}", user.id),
+            2,
+            Duration::from_secs(60),
+        )
+        .map_err(|ra| {
+            AppError::RateLimited("Too many card requests. Wait a moment.".into(), Some(ra))
+        })?;
     state
         .limiter
         .check(
@@ -124,11 +136,15 @@ async fn issue_card(
             state.config.max_card_orders_per_10m,
             Duration::from_secs(600),
         )
-        .map_err(|ra| AppError::RateLimited("Global issuing queue busy. Retry shortly.".into(), Some(ra)))?;
+        .map_err(|ra| {
+            AppError::RateLimited("Global issuing queue busy. Retry shortly.".into(), Some(ra))
+        })?;
 
     let card_type = req.card_type.as_deref().unwrap_or("online");
     if card_type != "standard" && card_type != "online" {
-        return Err(AppError::BadRequest("card_type must be 'standard' or 'online'".into()));
+        return Err(AppError::BadRequest(
+            "card_type must be 'standard' or 'online'".into(),
+        ));
     }
 
     let label = req
@@ -169,7 +185,11 @@ async fn issue_card(
     let wallet_method = card
         .get("wallet_method")
         .and_then(|v| v.as_str())
-        .unwrap_or(if card_type == "online" { "none" } else { "link" });
+        .unwrap_or(if card_type == "online" {
+            "none"
+        } else {
+            "link"
+        });
     let activation_pending = card_type == "standard";
 
     let db_id = Uuid::new_v4();
@@ -235,6 +255,7 @@ async fn issue_card(
 
 #[derive(Deserialize)]
 struct CreatePaymentReq {
+    lending_signature: Option<String>,
     purpose: String, // "card" or "topup"
     card_id: Option<String>,
     card_type: Option<String>,
@@ -280,33 +301,52 @@ async fn create_payment(
             body["phone"] = json!(clean_phone);
         }
     } else {
-        return Err(AppError::BadRequest("purpose must be 'card' or 'topup'".into()));
+        return Err(AppError::BadRequest(
+            "purpose must be 'card' or 'topup'".into(),
+        ));
     }
 
-    let idem = format!("pay-{}-{}", user.id, Uuid::new_v4());
+    let amount_dec = Decimal::from_f64(req.amount_usd)
+        .filter(|n| n.is_sign_positive() && !n.is_zero() && n.round_dp(2) == *n)
+        .ok_or_else(|| AppError::BadRequest("Invalid payment amount".into()))?;
+    let mut ceiling = None;
+    let idem = if let Some(sig) = &req.lending_signature {
+        if req.purpose != "topup" || amount_dec < dec!(9) {
+            return Err(AppError::BadRequest("Invalid lending top-up".into()));
+        }
+        let key = format!("lend-{}", crate::security::sha256_hex(sig));
+        let received=sqlx::query_scalar::<_,Decimal>("UPDATE lending_activity a SET card_id=$1 FROM virtual_cards c WHERE a.user_id=$2 AND a.signature=$3 AND a.operation IN ('borrow','withdraw') AND a.usdc_received>0 AND c.vibed_card_id=$1 AND c.user_id=a.user_id AND NOT c.frozen AND NOT c.activation_pending AND c.status='active' AND (a.card_id IS NULL OR a.card_id=$1) AND trunc(a.usdc_received/1.10,2)=$4 AND NOT EXISTS(SELECT FROM payment_orders WHERE idempotency_key=$5) RETURNING a.usdc_received")
+      .bind(&req.card_id).bind(user.id).bind(sig).bind(amount_dec).bind(&key).fetch_optional(&state.db).await?.ok_or_else(||AppError::Conflict("Proceeds unavailable or already reserved. Check Payments.".into()))?;
+        ceiling = Some(received);
+        key
+    } else {
+        format!("pay-{}-{}", user.id, Uuid::new_v4())
+    };
     let (resp, meta) = state.vibed.create_payment(body, &idem).await?;
-
-    let vibed_pay_id = resp
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let amount_dec = Decimal::from_f64(req.amount_usd).unwrap_or(dec!(10));
-    let pay_amount = resp
-        .get("pay_amount")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or(amount_dec);
+    let vibed_pay_id = resp["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Conflict("Missing payment ID".into()))?;
+    let pay_amount = crate::settlement::amount(&resp["pay_amount"])?;
+    if pay_amount <= Decimal::ZERO
+        || ceiling.is_some_and(|n| pay_amount > n || pay_amount < amount_dec)
+    {
+        return Err(AppError::Conflict(
+            "Payment amount outside available funds".into(),
+        ));
+    }
     let price_usd = resp
         .get("price_usd")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
+        .filter(|v| !v.is_null())
+        .map(crate::settlement::amount)
+        .transpose()?
         .unwrap_or(pay_amount);
     let fee_usd = resp
         .get("fee_usd")
-        .and_then(|v| v.as_f64())
-        .and_then(Decimal::from_f64)
-        .unwrap_or(Decimal::ZERO);
+        .filter(|v| !v.is_null())
+        .map(crate::settlement::amount)
+        .transpose()?
+        .unwrap_or_default();
 
     sqlx::query(
         "INSERT INTO payment_orders (user_id, vibed_payment_id, idempotency_key, livemode, purpose, card_type, vibed_card_id, amount_usd, price_usd, fee_usd, pay_amount_usdc, pay_address, checkout_url, solana_pay_url, status)
@@ -332,7 +372,9 @@ async fn create_payment(
     state.emit_telemetry(
         "payments",
         "Solana USDC Checkout Created",
-        format!("Payment {vibed_pay_id}: pay ${pay_amount} USDC to load ${amount_dec} onto virtual card"),
+        format!(
+            "Payment {vibed_pay_id}: pay ${pay_amount} USDC to load ${amount_dec} onto virtual card"
+        ),
         "ok",
         Some(meta.latency_ms),
         Some(true),
@@ -395,32 +437,7 @@ async fn get_payment_status(
     }
 
     let (resp, meta) = state.vibed.get_payment(&payment_id).await?;
-    let st = resp.get("status").and_then(|v| v.as_str()).unwrap_or("waiting");
-    let cid = resp.get("card_id").and_then(|v| v.as_str());
-
-    let _ = sqlx::query(
-        "UPDATE payment_orders SET status = $1, vibed_card_id = COALESCE($2, vibed_card_id), updated_at = NOW() WHERE vibed_payment_id = $3",
-    )
-    .bind(st)
-    .bind(cid)
-    .bind(&payment_id)
-    .execute(&state.db)
-    .await;
-
-    // Sync newly minted card from payment into virtual_cards if missing
-    if let Some(new_cid) = cid {
-        let _ = sqlx::query(
-            "INSERT INTO virtual_cards (user_id, vibed_card_id, livemode, card_type, label, status, activation_pending)
-             VALUES ($1, $2, $3, 'online', 'DenPay Virtual Card', 'active', FALSE)
-             ON CONFLICT (vibed_card_id) DO NOTHING",
-        )
-        .bind(user.id)
-        .bind(new_cid)
-        .bind(state.vibed.is_livemode())
-        .execute(&state.db)
-        .await;
-    }
-
+    settlement::sync(&state.db, &payment_id, &resp).await?;
     Ok(Json(json!({ "payment": resp, "meta": meta })))
 }
 
@@ -478,7 +495,10 @@ async fn get_card_details(
         .get("balance_usd")
         .and_then(|v| v.as_f64())
         .and_then(Decimal::from_f64);
-    let frozen = resp.get("frozen").and_then(|v| v.as_bool()).unwrap_or(false);
+    let frozen = resp
+        .get("frozen")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let _ = sqlx::query(
         "UPDATE virtual_cards SET activation_pending = $1, last4 = COALESCE($2, last4), balance_usd = COALESCE($3, balance_usd), frozen = $4, updated_at = NOW()
@@ -539,7 +559,10 @@ async fn topup_card(
     verify_card_ownership(&state, user.id, &card_id).await?;
 
     let idem = format!("topup-{card_id}-{}", Uuid::new_v4());
-    let (resp, meta) = state.vibed.topup_card(&card_id, req.amount_usd, &idem).await?;
+    let (resp, meta) = state
+        .vibed
+        .topup_card(&card_id, req.amount_usd, &idem)
+        .await?;
 
     let add = Decimal::from_f64(req.amount_usd).unwrap_or(Decimal::ZERO);
     let _ = sqlx::query(
@@ -555,7 +578,10 @@ async fn topup_card(
     state.emit_telemetry(
         "cards_api",
         "Virtual Card Top-Up Submitted",
-        format!("Topped up ${} on virtual card {card_id} ({}ms)", req.amount_usd, meta.latency_ms),
+        format!(
+            "Topped up ${} on virtual card {card_id} ({}ms)",
+            req.amount_usd, meta.latency_ms
+        ),
         "ok",
         Some(meta.latency_ms),
         Some(true),
@@ -576,7 +602,10 @@ async fn get_wallet_code(
     let (resp, meta) = state.vibed.wallet_code(&card_id, &idem).await?;
 
     let mut resp_headers = HeaderMap::new();
-    resp_headers.insert("Cache-Control", HeaderValue::from_static("no-store, max-age=0"));
+    resp_headers.insert(
+        "Cache-Control",
+        HeaderValue::from_static("no-store, max-age=0"),
+    );
     Ok((resp_headers, Json(json!({ "wallet": resp, "meta": meta }))))
 }
 
@@ -673,56 +702,19 @@ async fn sandbox_pay(
     Path(payment_id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
-    let idem = format!("sb-pay-{payment_id}-{}", Uuid::new_v4());
-    let (resp, meta) = state.vibed.sandbox_pay_payment(&payment_id, &idem).await?;
-
-    // Refresh payment status & sync card
-    let (p_status, _) = state.vibed.get_payment(&payment_id).await.unwrap_or((resp.clone(), meta.clone()));
-    let cid = p_status.get("card_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let st = p_status.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
-
-    let _ = sqlx::query(
-        "UPDATE payment_orders SET status = $1, vibed_card_id = COALESCE($2, vibed_card_id), updated_at = NOW()
-         WHERE vibed_payment_id = $3 AND user_id = $4",
-    )
-    .bind(st)
-    .bind(&cid)
-    .bind(&payment_id)
-    .bind(user.id)
-    .execute(&state.db)
-    .await;
-
-    if let Some(vcid) = &cid {
-        let amt: Decimal = sqlx::query_scalar(
-            "SELECT amount_usd FROM payment_orders WHERE vibed_payment_id = $1",
-        )
-        .bind(&payment_id)
-        .fetch_optional(&state.db)
-        .await?
-        .unwrap_or(dec!(25.00));
-
-        let _ = sqlx::query(
-            "INSERT INTO virtual_cards (user_id, vibed_card_id, livemode, card_type, label, status, activation_pending, balance_usd)
-             VALUES ($1, $2, FALSE, 'online', 'DenPay Virtual Card', 'active', FALSE, $3)
-             ON CONFLICT (vibed_card_id) DO UPDATE SET balance_usd = virtual_cards.balance_usd + EXCLUDED.balance_usd, updated_at = NOW()",
-        )
-        .bind(user.id)
-        .bind(vcid)
-        .bind(amt)
-        .execute(&state.db)
-        .await;
+    let own:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM payment_orders WHERE vibed_payment_id=$1 AND user_id=$2 AND NOT livemode)").bind(&payment_id).bind(user.id).fetch_one(&state.db).await?;
+    if !own {
+        return Err(AppError::NotFound("Payment order not found".into()));
     }
-
-    state.emit_telemetry(
-        "sandbox",
-        "Sandbox Payment Settled",
-        format!("Simulated Solana USDC settlement for payment {payment_id} ({}ms)", meta.latency_ms),
-        "ok",
-        Some(meta.latency_ms),
-        Some(true),
-    );
-
-    Ok(Json(json!({ "result": resp, "payment": p_status, "meta": meta })))
+    let (resp, meta) = state
+        .vibed
+        .sandbox_pay_payment(&payment_id, &format!("sb-pay-{payment_id}"))
+        .await?;
+    let (p_status, _) = state.vibed.get_payment(&payment_id).await?;
+    settlement::sync(&state.db, &payment_id, &p_status).await?;
+    Ok(Json(
+        json!({ "result": resp, "payment": p_status, "meta": meta }),
+    ))
 }
 
 async fn sandbox_activate(
@@ -771,7 +763,7 @@ async fn sandbox_spend(
     Json(req): Json<SandboxSpendReq>,
 ) -> Result<Json<Value>, AppError> {
     let user = resolve_user(&state, &jar, &headers).await?;
-    let (db_card_id, is_frozen): (Uuid, bool) = {
+    let (_db_card_id, is_frozen): (Uuid, bool) = {
         let row = sqlx::query(
             "SELECT id, frozen FROM virtual_cards WHERE vibed_card_id = $1 AND user_id = $2",
         )
@@ -790,113 +782,33 @@ async fn sandbox_spend(
         req.outcome.as_deref().unwrap_or("approved")
     };
 
+    if req.amount_usd <= 0.0 {
+        return Err(AppError::BadRequest("Positive amount required".into()));
+    }
     let idem = format!("sb-spend-{card_id}-{}", Uuid::new_v4());
     let (resp, meta) = state
         .vibed
         .sandbox_card_transaction(&card_id, req.amount_usd, &req.merchant, outcome, &idem)
         .await?;
 
-    let amt_dec = Decimal::from_f64(req.amount_usd).unwrap_or(dec!(10.00)).round_dp(2);
-    let tx_id = resp
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("sbtx_{}", Uuid::new_v4()));
-
-    let inserted_tx_id = Uuid::new_v4();
-    let _ = sqlx::query(
-        "INSERT INTO card_transactions (id, user_id, virtual_card_id, vibed_tx_id, merchant, amount_usd, status, decline_reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (vibed_tx_id) DO NOTHING",
+    let item = resp.get("transaction").unwrap_or(&resp);
+    let id = item["id"]
+        .as_str()
+        .ok_or_else(|| AppError::Conflict("Purchase awaiting webhook".into()))?;
+    let outcome = item["status"].as_str().unwrap_or(outcome);
+    let mut tx = state.db.begin().await?;
+    let (_, _, dca_result) = settlement::purchase(
+        &mut tx,
+        settlement::Purchase {
+            card: &card_id,
+            id,
+            merchant: &req.merchant,
+            usd: settlement::amount(&json!(req.amount_usd))?,
+            status: outcome,
+        },
     )
-    .bind(inserted_tx_id)
-    .bind(user.id)
-    .bind(db_card_id)
-    .bind(&tx_id)
-    .bind(&req.merchant)
-    .bind(-amt_dec)
-    .bind(if outcome == "approved" { "success" } else { "declined" })
-    .bind(if is_frozen { Some("FROZEN_BY_DENPAY_CIRCUIT_BREAKER") } else { None })
-    .execute(&state.db)
-    .await;
-
-    // Trigger Spend-to-DCA Flywheel immediately on approved purchase
-    let mut dca_result = None;
-    if outcome == "approved" {
-        let _ = sqlx::query(
-            "UPDATE virtual_cards SET balance_usd = GREATEST(0, balance_usd - $1), updated_at = NOW() WHERE id = $2",
-        )
-        .bind(amt_dec)
-        .bind(db_card_id)
-        .execute(&state.db)
-        .await;
-
-        let vp = sqlx::query(
-            "SELECT spend_dca_roundup_enabled, spend_dca_cashback_pct, dca_target_mint, dca_target_symbol FROM vault_profiles WHERE user_id = $1",
-        )
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await?;
-
-        if let Some(v) = vp {
-            let existing: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(accrued_usd), 0) FROM dca_queue WHERE user_id = $1 AND status IN ('accumulating', 'ready')",
-            )
-            .bind(user.id)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(Decimal::ZERO);
-
-            let res = compute_spend_dca(
-                amt_dec,
-                existing,
-                &DcaConfig {
-                    roundup_enabled: v.get("spend_dca_roundup_enabled"),
-                    cashback_pct: v.get("spend_dca_cashback_pct"),
-                    min_execution_usd: dec!(1.00),
-                },
-            );
-            if res.total_added_usd > Decimal::ZERO {
-                let target_mint: String = v.get("dca_target_mint");
-                let target_sym: String = v.get("dca_target_symbol");
-                let _ = sqlx::query(
-                    "INSERT INTO dca_queue (user_id, card_tx_id, target_mint, target_symbol, accrued_usd, source_type, status)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                )
-                .bind(user.id)
-                .bind(inserted_tx_id)
-                .bind(&target_mint)
-                .bind(&target_sym)
-                .bind(res.total_added_usd)
-                .bind(res.source_type)
-                .bind(if res.ready_to_execute { "ready" } else { "accumulating" })
-                .execute(&state.db)
-                .await;
-
-                state.emit_telemetry(
-                    "dca_flywheel",
-                    "Spend-to-DCA Accrued",
-                    format!(
-                        "${} at {} → +${} queued to buy {} (total pending: ${})",
-                        amt_dec, req.merchant, res.total_added_usd, target_sym, res.new_accumulated_usd
-                    ),
-                    "ok",
-                    Some(meta.latency_ms),
-                    Some(true),
-                );
-            }
-            dca_result = Some(res);
-        }
-    } else {
-        state.emit_telemetry(
-            "risk_engine",
-            "Purchase Blocked on Frozen Virtual Card",
-            format!("Declined ${} at {} — virtual card is frozen", amt_dec, req.merchant),
-            "alert",
-            Some(meta.latency_ms),
-            Some(true),
-        );
-    }
-
+    .await?;
+    tx.commit().await?;
     Ok(Json(json!({
         "transaction": resp,
         "effective_outcome": outcome,

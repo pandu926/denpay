@@ -64,7 +64,8 @@ async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
 async fn public_config(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "brand": "DenPay",
-        "tagline": "Never-Sell Cross-Chain Wealth & Virtual Card OS",
+        "tagline": "Spend your profits. Keep your principal.",
+        "swap_verification": std::env::var("DENPAY_SWAP_PROGRAMS").is_ok_and(|s|s.split(',').any(|v|!v.trim().is_empty())),
         "app_url": state.config.app_url,
         "vibed_mode": state.config.vibed_mode,
         "vibed_livemode": state.vibed.is_livemode(),
@@ -154,9 +155,28 @@ async fn telemetry_summary(State(state): State<AppState>) -> Result<Json<Value>,
     })))
 }
 
-async fn telemetry_ledger(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+async fn telemetry_ledger(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let secret = state.config.admin_api_secret.expose();
+    if matches!(secret, "" | "change-me")
+        || !verify_secret_header(
+            secret,
+            headers
+                .get("X-Admin-Secret")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        )
+    {
+        return Err(AppError::Forbidden("Admin only".into()));
+    }
     let (ledger, meta) = state.vibed.get_ledger(50).await?;
-    let (cards_raw, _) = state.vibed.list_cards(None).await.unwrap_or((json!({"data":[]}), meta.clone()));
+    let (cards_raw, _) = state
+        .vibed
+        .list_cards(None)
+        .await
+        .unwrap_or((json!({"data":[]}), meta.clone()));
     Ok(Json(json!({
         "ledger": ledger,
         "vibed_cards_count": cards_raw.get("data").and_then(|d| d.as_array()).map(|a| a.len()).unwrap_or(0),
@@ -223,7 +243,9 @@ async fn admin_toggle_card_issuance(
         .get("X-Admin-Secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !verify_secret_header(state.config.admin_api_secret.expose(), provided) {
+    if matches!(state.config.admin_api_secret.expose(), "" | "change-me")
+        || !verify_secret_header(state.config.admin_api_secret.expose(), provided)
+    {
         return Err(AppError::Unauthorized("Invalid X-Admin-Secret".into()));
     }
     state.set_card_issuance_paused(req.paused);

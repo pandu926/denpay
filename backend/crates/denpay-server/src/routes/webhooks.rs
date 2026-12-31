@@ -1,3 +1,4 @@
+use crate::settlement;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -5,9 +6,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use denpay_core::{DcaConfig, RiskEvaluationInput, RiskState, compute_spend_dca, evaluate_risk_state};
+use denpay_core::{RiskEvaluationInput, RiskState, evaluate_risk_state};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::FromPrimitive;
 use rust_decimal_macros::dec;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -39,7 +39,7 @@ async fn handle_vibed_webhook(
         .unwrap_or("");
 
     let secret = state.config.vibed_webhook_secret.expose();
-    if !secret.is_empty() && !verify_vibed_hmac(secret, &raw_body, sig) {
+    if secret.is_empty() || !verify_vibed_hmac(secret, &raw_body, sig) {
         state.emit_telemetry(
             "webhook",
             "Rejected Invalid Vibed Webhook Signature",
@@ -56,18 +56,26 @@ async fn handle_vibed_webhook(
     let event_id = payload
         .get("id")
         .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::BadRequest("Missing event ID".into()))?
         .to_string();
     let event_type = payload
         .get("type")
         .and_then(|v| v.as_str())
-        .unwrap_or(event_hdr)
+        .ok_or_else(|| AppError::BadRequest("Missing event type".into()))?
         .to_string();
     let data = payload.get("data").cloned().unwrap_or_else(|| json!({}));
 
     let sig_verified = !secret.is_empty();
 
-    // ACID idempotency check
+    if payload["livemode"]
+        .as_bool()
+        .is_some_and(|v| v != state.config.is_live_mode())
+    {
+        return Err(AppError::Forbidden("Webhook mode mismatch".into()));
+    }
+    let mut tx = state.db.begin().await?;
+
     let inserted = sqlx::query(
         "INSERT INTO webhook_events (event_id, source, event_type, signature_valid, process_status, summary)
          VALUES ($1, 'vibed', $2, $3, 'processed', $4)
@@ -78,14 +86,75 @@ async fn handle_vibed_webhook(
     .bind(&event_type)
     .bind(sig_verified)
     .bind(json!({ "type": &event_type }))
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
     if inserted.is_none() {
-        return Ok((StatusCode::OK, Json(json!({ "received": true, "duplicate": true }))));
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "received": true, "duplicate": true })),
+        ));
     }
 
-    // Process event types
+    let mut notice = None;
+    if event_type == "card.transaction" {
+        let item = data.get("transaction").unwrap_or(&data);
+        let usd = settlement::amount(&item["amount_usd"])?;
+        let status = item["status"]
+            .as_str()
+            .ok_or_else(|| AppError::BadRequest("Missing card status".into()))?;
+        let kind = item["type"].as_str().unwrap_or("");
+        // Signed issuer amounts are negative for purchases. Never round up credits.
+        if !matches!(kind, "refund" | "topup" | "credit")
+            && (usd < Decimal::ZERO
+                || kind == "purchase"
+                || status == "approved"
+                || status == "declined")
+        {
+            let id = item["transaction_id"]
+                .as_str()
+                .or(item["id"].as_str())
+                .unwrap_or_default();
+            let card = data["card_id"]
+                .as_str()
+                .or(item["card_id"].as_str())
+                .unwrap_or_default();
+            let merchant = item["merchant"]
+                .as_str()
+                .or(item["description"].as_str())
+                .unwrap_or("Merchant");
+            let (uid, changed, _) = settlement::purchase(
+                &mut tx,
+                settlement::Purchase {
+                    card,
+                    id,
+                    merchant,
+                    usd: usd.abs(),
+                    status,
+                },
+            )
+            .await?;
+            if changed {
+                notice = Some((uid, format!("Virtual card · ${} · {status}", usd.abs())))
+            }
+        }
+    } else if matches!(
+        event_type.as_str(),
+        "payment.completed" | "payment.failed" | "payment.underpaid" | "payment.expired"
+    ) {
+        let pay = data.get("payment").unwrap_or(&data);
+        let status = &event_type[8..];
+        let uid = settlement::payment(&mut tx, pay["id"].as_str().unwrap_or_default(), status, pay)
+            .await?;
+        notice = Some((uid, format!("DenPay payment · {status}")));
+    }
+    tx.commit().await?;
+    if let Some((uid, text)) = notice
+        && let Ok(Some(chat)) = find_chat_by_user(&state, uid).await
+    {
+        let _ = state.telegram.send_message(chat, &text, None).await;
+    }
+
     match event_type.as_str() {
         "test.ping" => {
             state.emit_telemetry(
@@ -98,6 +167,7 @@ async fn handle_vibed_webhook(
             );
         }
         "balance.low" => {
+            state.set_card_issuance_paused(true);
             state.emit_telemetry(
                 "webhook",
                 "Vibed API Balance Low (< $25)",
@@ -120,7 +190,10 @@ async fn handle_vibed_webhook(
         "card.otp" => {
             let card_id = data.get("card_id").and_then(|v| v.as_str()).unwrap_or("");
             let code = data.get("code").and_then(|v| v.as_str()).unwrap_or("");
-            let kind = data.get("kind").and_then(|v| v.as_str()).unwrap_or("payment_3ds");
+            let kind = data
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("payment_3ds");
 
             if let Ok(Some(chat_id)) = find_chat_by_vibed_card(&state, card_id).await {
                 let _ = state
@@ -139,172 +212,6 @@ async fn handle_vibed_webhook(
                 "3-D Secure OTP Dispatched",
                 format!("card.otp ({kind}) forwarded to cardholder for {card_id}"),
                 "ok",
-                None,
-                Some(sig_verified),
-            );
-        }
-        "card.transaction" => {
-            let card_id = data.get("card_id").and_then(|v| v.as_str()).unwrap_or("");
-            let merchant = data
-                .get("merchant")
-                .or_else(|| data.get("description"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Merchant");
-            let amount = data
-                .get("amount_usd")
-                .and_then(|v| v.as_f64())
-                .and_then(Decimal::from_f64)
-                .unwrap_or(Decimal::ZERO)
-                .abs();
-            let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("success");
-
-            if let Ok(Some((db_card_id, user_id))) = find_card_owner(&state, card_id).await {
-                let tx_row_id = Uuid::new_v4();
-                let _ = sqlx::query(
-                    "INSERT INTO card_transactions (id, user_id, virtual_card_id, vibed_tx_id, merchant, amount_usd, status)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (vibed_tx_id) DO NOTHING",
-                )
-                .bind(tx_row_id)
-                .bind(user_id)
-                .bind(db_card_id)
-                .bind(&event_id)
-                .bind(merchant)
-                .bind(-amount)
-                .bind(status)
-                .execute(&state.db)
-                .await;
-
-                if status == "success" || status == "approved" {
-                    let _ = sqlx::query(
-                        "UPDATE virtual_cards SET balance_usd = GREATEST(0, balance_usd - $1), updated_at = NOW() WHERE id = $2",
-                    )
-                    .bind(amount)
-                    .bind(db_card_id)
-                    .execute(&state.db)
-                    .await;
-
-                    // Trigger Spend-to-DCA Flywheel
-                    if let Ok(Some(vp)) = sqlx::query(
-                        "SELECT spend_dca_roundup_enabled, spend_dca_cashback_pct, dca_target_mint, dca_target_symbol FROM vault_profiles WHERE user_id = $1",
-                    )
-                    .bind(user_id)
-                    .fetch_optional(&state.db)
-                    .await
-                    {
-                        let existing: Decimal = sqlx::query_scalar(
-                            "SELECT COALESCE(SUM(accrued_usd), 0) FROM dca_queue WHERE user_id = $1 AND status IN ('accumulating', 'ready')",
-                        )
-                        .bind(user_id)
-                        .fetch_one(&state.db)
-                        .await
-                        .unwrap_or(Decimal::ZERO);
-
-                        let dca = compute_spend_dca(
-                            amount,
-                            existing,
-                            &DcaConfig {
-                                roundup_enabled: vp.get("spend_dca_roundup_enabled"),
-                                cashback_pct: vp.get("spend_dca_cashback_pct"),
-                                min_execution_usd: dec!(1.00),
-                            },
-                        );
-                        if dca.total_added_usd > Decimal::ZERO {
-                            let sym: String = vp.get("dca_target_symbol");
-                            let mint: String = vp.get("dca_target_mint");
-                            let _ = sqlx::query(
-                                "INSERT INTO dca_queue (user_id, card_tx_id, target_mint, target_symbol, accrued_usd, source_type, status)
-                                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                            )
-                            .bind(user_id)
-                            .bind(tx_row_id)
-                            .bind(&mint)
-                            .bind(&sym)
-                            .bind(dca.total_added_usd)
-                            .bind(dca.source_type)
-                            .bind(if dca.ready_to_execute { "ready" } else { "accumulating" })
-                            .execute(&state.db)
-                            .await;
-                        }
-                    }
-                }
-
-                if let Ok(Some(chat_id)) = find_chat_by_user(&state, user_id).await {
-                    let _ = state
-                        .telegram
-                        .send_message(
-                            chat_id,
-                            &format!(
-                                "💳 <b>DenPay Virtual Card Activity</b>\nMerchant: <b>{merchant}</b>\nAmount: <b>${amount}</b>\nStatus: <b>{status}</b>"
-                            ),
-                            None,
-                        )
-                        .await;
-                }
-            }
-
-            state.emit_telemetry(
-                "webhook",
-                "Virtual Card Transaction Webhook",
-                format!("${amount} at {merchant} ({status}) on {card_id}"),
-                if status == "declined" { "warn" } else { "ok" },
-                None,
-                Some(sig_verified),
-            );
-        }
-        "payment.completed" | "payment.underpaid" | "payment.failed" | "payment.expired" => {
-            let pay = data.get("payment").unwrap_or(&data);
-            let pay_id = pay.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let card_id = pay.get("card_id").and_then(|v| v.as_str());
-            let new_st = event_type.strip_prefix("payment.").unwrap_or("updated");
-            let recv = pay
-                .get("received_usdc")
-                .and_then(|v| v.as_f64())
-                .and_then(Decimal::from_f64)
-                .unwrap_or(Decimal::ZERO);
-
-            if let Ok(Some(row)) = sqlx::query(
-                "UPDATE payment_orders SET status = $1, vibed_card_id = COALESCE($2, vibed_card_id), received_usdc = GREATEST(received_usdc, $3), updated_at = NOW()
-                 WHERE vibed_payment_id = $4 RETURNING user_id, amount_usd",
-            )
-            .bind(new_st)
-            .bind(card_id)
-            .bind(recv)
-            .bind(pay_id)
-            .fetch_optional(&state.db)
-            .await
-            {
-                let user_id: Uuid = row.get("user_id");
-                // Underpaid / Failed recovery credit protection
-                if (event_type == "payment.underpaid" || event_type == "payment.failed") && recv > Decimal::ZERO {
-                    let _ = sqlx::query(
-                        "INSERT INTO user_credit_ledger (user_id, amount_usd, reason, ref_vibed_id) VALUES ($1, $2, $3, $4) ON CONFLICT (ref_vibed_id) DO NOTHING",
-                    )
-                    .bind(user_id)
-                    .bind(recv)
-                    .bind(&event_type)
-                    .bind(pay_id)
-                    .execute(&state.db)
-                    .await;
-                }
-                if let Ok(Some(chat_id)) = find_chat_by_user(&state, user_id).await {
-                    let _ = state
-                        .telegram
-                        .send_message(
-                            chat_id,
-                            &format!(
-                                "⚡ <b>DenPay Payment Update</b>\nOrder: <code>{pay_id}</code>\nStatus: <b>{event_type}</b>"
-                            ),
-                            None,
-                        )
-                        .await;
-                }
-            }
-
-            state.emit_telemetry(
-                "webhook",
-                "Vibed Payment Webhook",
-                format!("{event_type} for payment {pay_id}"),
-                if event_type == "payment.completed" { "ok" } else { "warn" },
                 None,
                 Some(sig_verified),
             );
@@ -336,8 +243,10 @@ async fn handle_telegram_webhook(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
 
-    if !expected.is_empty() && !verify_secret_header(expected, provided) {
-        return Err(AppError::Unauthorized("Invalid Telegram webhook secret".into()));
+    if expected.is_empty() || !verify_secret_header(expected, provided) {
+        return Err(AppError::Unauthorized(
+            "Invalid Telegram webhook secret".into(),
+        ));
     }
 
     // Handle inline button callback queries
@@ -348,7 +257,7 @@ async fn handle_telegram_webhook(
             .pointer("/message/chat/id")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        if chat_id != 0 {
+        if chat_id > 0 && cb.pointer("/from/id").and_then(Value::as_i64) == Some(chat_id) {
             handle_tg_callback(&state, chat_id, cb_id, data).await;
         }
         return Ok(StatusCode::OK);
@@ -356,9 +265,19 @@ async fn handle_telegram_webhook(
 
     // Handle text messages & slash commands
     if let Some(msg) = update.get("message") {
-        let chat_id = msg.pointer("/chat/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        if msg.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
+            return Ok(StatusCode::OK);
+        }
+        let chat_id = msg
+            .pointer("/chat/id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let username = msg.pointer("/from/username").and_then(|v| v.as_str());
-        let text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let text = msg
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         if chat_id != 0 && !text.is_empty() {
             handle_tg_command(&state, chat_id, username, text).await;
         }
@@ -368,6 +287,9 @@ async fn handle_telegram_webhook(
 }
 
 async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str>, text: &str) {
+    if state.config.is_live_mode() && matches!(text.split_whitespace().next(), Some("/crash")) {
+        return;
+    }
     let mut parts = text.split_whitespace();
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next();
@@ -400,7 +322,7 @@ async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str
                             .telegram
                             .send_message(
                                 chat_id,
-                                "✅ <b>DenPay Account Linked!</b>\nYou will now receive instant virtual card receipts, 3DS OTP codes, and Autonomous Circuit Breaker alerts here.\n\nCommands: /vault · /card · /codes · /crash",
+                                "DenPay linked. Use /vault, /card or /codes to check your account.",
                                 None,
                             )
                             .await;
@@ -410,6 +332,9 @@ async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str
             }
         }
 
+        if state.config.is_live_mode() {
+            return;
+        }
         // Auto-provision sandbox demo user for immediate Telegram testing
         let _ = ensure_tg_user(state, chat_id, username).await;
         let _ = state
@@ -482,41 +407,7 @@ async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str
                     .await;
             }
         }
-        "/harvest" => {
-            let client_ref = format!("tg_{chat_id}");
-            let idem = format!("tg-harvest-{chat_id}-{}", chrono::Utc::now().timestamp());
-            let body = json!({
-                "type": "card",
-                "card_type": "online",
-                "amount_usd": 25.0,
-                "name": "DenPay Telegram Harvest Card",
-                "client_ref": client_ref
-            });
-            match state.vibed.create_payment(body, &idem).await {
-                Ok((pay, _)) => {
-                    let url = pay.get("checkout_url").and_then(|v| v.as_str()).unwrap_or("https://denpay.rbexp.com");
-                    let amt = pay.get("pay_amount").and_then(|v| v.as_f64()).unwrap_or(25.0);
-                    let addr = pay.get("pay_address").and_then(|v| v.as_str()).unwrap_or("-");
-                    let _ = state
-                        .telegram
-                        .send_message(
-                            chat_id,
-                            &format!(
-                                "⚡ <b>DenPay Alpha Harvest Checkout Ready</b>\nLoad: <b>$25.00 Virtual Card</b>\nSend exact: <b>{amt} USDC (Solana)</b>\nAddress: <code>{addr}</code>"
-                            ),
-                            Some(json!({
-                                "inline_keyboard": [[
-                                    { "text": "💳 Open Solana Pay Checkout", "url": url }
-                                ]]
-                            })),
-                        )
-                        .await;
-                }
-                Err(e) => {
-                    let _ = state.telegram.send_message(chat_id, &format!("⚠️ Harvest failed: {e}"), None).await;
-                }
-            }
-        }
+        "/harvest" => {let _=state.telegram.send_message(chat_id,"Review verified trades in DenPay before creating a payment.",None).await;}
         "/crash" => trigger_tg_crash_sim(state, chat_id, user_id).await,
         _ => {
             let _ = state
@@ -533,25 +424,43 @@ async fn handle_tg_command(state: &AppState, chat_id: i64, username: Option<&str
 
 async fn handle_tg_callback(state: &AppState, chat_id: i64, cb_id: &str, data: &str) {
     let Ok(user_id) = ensure_tg_user(state, chat_id, None).await else {
-        state.telegram.answer_callback(cb_id, "Account not found").await;
+        state
+            .telegram
+            .answer_callback(cb_id, "Account not found")
+            .await;
         return;
     };
 
+    if state.config.is_live_mode() && matches!(data, "cmd_crash" | "risk_recover") {
+        return;
+    }
     match data {
         "cmd_vault" => {
-            state.telegram.answer_callback(cb_id, "Loading Vault...").await;
+            state
+                .telegram
+                .answer_callback(cb_id, "Loading Vault...")
+                .await;
             send_vault_summary(state, chat_id, user_id).await;
         }
         "cmd_card" => {
-            state.telegram.answer_callback(cb_id, "Loading Virtual Card...").await;
+            state
+                .telegram
+                .answer_callback(cb_id, "Loading Virtual Card...")
+                .await;
             send_card_summary(state, chat_id, user_id).await;
         }
         "cmd_crash" => {
-            state.telegram.answer_callback(cb_id, "Simulating -25% shock...").await;
+            state
+                .telegram
+                .answer_callback(cb_id, "Simulating -25% shock...")
+                .await;
             trigger_tg_crash_sim(state, chat_id, user_id).await;
         }
         "cmd_reveal" => {
-            state.telegram.answer_callback(cb_id, "Sending ephemeral details (auto-deletes 60s)...").await;
+            state
+                .telegram
+                .answer_callback(cb_id, "Sending ephemeral details (auto-deletes 60s)...")
+                .await;
             if let Ok(Some(vcid)) = sqlx::query_scalar::<_, String>(
                 "SELECT vibed_card_id FROM virtual_cards WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
             )
@@ -577,7 +486,10 @@ async fn handle_tg_callback(state: &AppState, chat_id: i64, cb_id: &str, data: &
             }
         }
         "risk_recover" => {
-            state.telegram.answer_callback(cb_id, "Restoring & Unfreezing...").await;
+            state
+                .telegram
+                .answer_callback(cb_id, "Restoring & Unfreezing...")
+                .await;
             let _ = sqlx::query(
                 "UPDATE vault_profiles SET risk_state = 'healthy', last_equity_usd = GREATEST(peak_equity_usd, 1220), last_health_score = 94, updated_at = NOW() WHERE user_id = $1",
             )
@@ -585,15 +497,20 @@ async fn handle_tg_callback(state: &AppState, chat_id: i64, cb_id: &str, data: &
             .execute(&state.db)
             .await;
 
-            if let Ok(cards) = sqlx::query("SELECT id, vibed_card_id FROM virtual_cards WHERE user_id = $1 AND frozen = TRUE")
-                .bind(user_id)
-                .fetch_all(&state.db)
-                .await
+            if let Ok(cards) = sqlx::query(
+                "SELECT id, vibed_card_id FROM virtual_cards WHERE user_id = $1 AND frozen = TRUE",
+            )
+            .bind(user_id)
+            .fetch_all(&state.db)
+            .await
             {
                 for c in cards {
                     let cid: Uuid = c.get("id");
                     let vcid: String = c.get("vibed_card_id");
-                    let _ = state.vibed.unfreeze_card(&vcid, &format!("tg-unfreeze-{cid}")).await;
+                    let _ = state
+                        .vibed
+                        .unfreeze_card(&vcid, &format!("tg-unfreeze-{cid}"))
+                        .await;
                     let _ = sqlx::query("UPDATE virtual_cards SET frozen = FALSE, frozen_by_risk_engine = FALSE, status = 'active' WHERE id = $1")
                         .bind(cid)
                         .execute(&state.db)
@@ -665,9 +582,14 @@ async fn send_card_summary(state: &AppState, chat_id: i64, user_id: Uuid) {
                 "• <b>{}</b> ({}) · ****{} · <b>${}</b> · {}",
                 c.get::<String, _>("label"),
                 c.get::<String, _>("card_type"),
-                c.get::<Option<String>, _>("last4").unwrap_or_else(|| "----".into()),
+                c.get::<Option<String>, _>("last4")
+                    .unwrap_or_else(|| "----".into()),
                 c.get::<Decimal, _>("balance_usd").round_dp(2),
-                if c.get::<bool, _>("frozen") { "❄️ FROZEN" } else { "🟢 ACTIVE" }
+                if c.get::<bool, _>("frozen") {
+                    "❄️ FROZEN"
+                } else {
+                    "🟢 ACTIVE"
+                }
             )
         })
         .collect();
@@ -710,15 +632,25 @@ async fn trigger_tg_crash_sim(state: &AppState, chat_id: i64, user_id: Uuid) {
     .await;
 
     let mut count = 0;
-    if let Ok(cards) = sqlx::query("SELECT id, vibed_card_id FROM virtual_cards WHERE user_id = $1 AND frozen = FALSE")
-        .bind(user_id)
-        .fetch_all(&state.db)
-        .await
+    if let Ok(cards) = sqlx::query(
+        "SELECT id, vibed_card_id FROM virtual_cards WHERE user_id = $1 AND frozen = FALSE",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
     {
         for c in cards {
             let cid: Uuid = c.get("id");
             let vcid: String = c.get("vibed_card_id");
-            if state.vibed.freeze_card(&vcid, &format!("tg-crash-{cid}-{}", chrono::Utc::now().timestamp())).await.is_ok() {
+            if state
+                .vibed
+                .freeze_card(
+                    &vcid,
+                    &format!("tg-crash-{cid}-{}", chrono::Utc::now().timestamp()),
+                )
+                .await
+                .is_ok()
+            {
                 count += 1;
                 let _ = sqlx::query("UPDATE virtual_cards SET frozen = TRUE, frozen_by_risk_engine = TRUE, status = 'frozen' WHERE id = $1")
                     .bind(cid)
@@ -745,7 +677,11 @@ async fn trigger_tg_crash_sim(state: &AppState, chat_id: i64, user_id: Uuid) {
         .await;
 }
 
-async fn ensure_tg_user(state: &AppState, chat_id: i64, username: Option<&str>) -> Result<Uuid, AppError> {
+async fn ensure_tg_user(
+    state: &AppState,
+    chat_id: i64,
+    username: Option<&str>,
+) -> Result<Uuid, AppError> {
     if let Some(uid) = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM telegram_links WHERE telegram_chat_id = $1",
     )
@@ -756,6 +692,11 @@ async fn ensure_tg_user(state: &AppState, chat_id: i64, username: Option<&str>) 
         return Ok(uid);
     }
 
+    if state.config.is_live_mode() {
+        return Err(AppError::Forbidden(
+            "Link Telegram from your account first".into(),
+        ));
+    }
     let client_ref = format!("tg_{chat_id}");
     let uid = Uuid::new_v4();
     sqlx::query(
@@ -771,10 +712,12 @@ async fn ensure_tg_user(state: &AppState, chat_id: i64, username: Option<&str>) 
         .fetch_one(&state.db)
         .await?;
 
-    sqlx::query("INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(actual_uid)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO vault_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(actual_uid)
+    .execute(&state.db)
+    .await?;
 
     sqlx::query(
         "INSERT INTO telegram_links (user_id, telegram_chat_id, telegram_username) VALUES ($1, $2, $3) ON CONFLICT (telegram_chat_id) DO NOTHING",
@@ -788,7 +731,10 @@ async fn ensure_tg_user(state: &AppState, chat_id: i64, username: Option<&str>) 
     Ok(actual_uid)
 }
 
-async fn find_card_owner(state: &AppState, vibed_card_id: &str) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
+async fn find_card_owner(
+    state: &AppState,
+    vibed_card_id: &str,
+) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
     let row = sqlx::query("SELECT id, user_id FROM virtual_cards WHERE vibed_card_id = $1")
         .bind(vibed_card_id)
         .fetch_optional(&state.db)
@@ -805,7 +751,10 @@ async fn find_chat_by_user(state: &AppState, user_id: Uuid) -> Result<Option<i64
     .await
 }
 
-async fn find_chat_by_vibed_card(state: &AppState, vibed_card_id: &str) -> Result<Option<i64>, sqlx::Error> {
+async fn find_chat_by_vibed_card(
+    state: &AppState,
+    vibed_card_id: &str,
+) -> Result<Option<i64>, sqlx::Error> {
     let Some((_, uid)) = find_card_owner(state, vibed_card_id).await? else {
         return Ok(None);
     };

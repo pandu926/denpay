@@ -57,7 +57,11 @@ impl SolanaRpcClient {
         }
     }
 
-    async fn rpc_call(&self, method: &str, params: Value) -> Result<(Value, &'static str), String> {
+    pub(crate) async fn rpc_call(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, &'static str), String> {
         let payload = json!({
             "jsonrpc": "2.0",
             "id": 1,

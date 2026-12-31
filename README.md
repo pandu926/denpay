@@ -1,36 +1,70 @@
-# DenPay — Never-Sell Cross-Chain Wealth, Trading Terminal & Virtual Card OS
+# DenPay
 
-> **Spend your alpha, never your principal.**  
-> Built on **Solana** + **all 3 Vibed White-Labels** (Cards API, Trading Terminal API, Telegram Bot) with **Rust + Axum + PostgreSQL 17** and **React + Tailwind CSS**.
+**How much of a winning trade can you spend while keeping your reserve intact?**
 
-## Live Production
-- **Web App:** https://denpay.rbexp.com
-- **Hosted Trading Terminal:** https://vibed.cards/t/denpay
-- **Telegram Command Center:** [@Nyawitskw_bot](https://t.me/Nyawitskw_bot)
+DenPay connects a Solana trading terminal, Kamino lending and a Vibed virtual card. Set a principal target, add a buffer, then compare your estimated spending limit with the profit you actually realized.
 
-## Architecture
-- `backend/crates/denpay-core`: Pure `rust_decimal` financial & risk math (Principal Shield, Volatility Haircut, Dynamic Safe-Spend Ceiling, Autonomous Circuit Breaker FSM, Spend-to-DCA Reverse Flywheel, Exact-Output Bridge Buffer).
-- `backend/crates/denpay-server`: Unified Axum 0.8 + Tokio + SQLx PostgreSQL 17 server with SIWS Ed25519 authentication, HttpOnly cookies, anti-IDOR ownership enforcement, E.164 phone pre-validation, sliding-window rate limits, Relay + LI.FI + deBridge parallel cross-chain aggregator, Vibed Cards API v2.1 proxy, HMAC-SHA256 webhook verifier, durable background workers, SSE live telemetry, and Telegram webhook bot.
-- `frontend/`: React 19 + TypeScript + Tailwind CSS v4 + Lightweight Charts + Solana (Phantom, Solflare, Backpack) & EVM wallet integration + 60-Second Zero-Login Judge Playground.
-- `deploy/`: Hardened `systemd` service (`denpay.service`) and daily PostgreSQL backup script (`backup-pg.sh`).
+[**Try the 60-second demo**](https://denpay.rbexp.com/demo) · [Open DenPay](https://denpay.rbexp.com/) · [Explore lending](https://denpay.rbexp.com/lending) · [View benchmarks](https://denpay.rbexp.com/benchmarks)
 
-## Quick Start
-```bash
-cp .env.example .env
-# Fill in DATABASE_URL, SESSION_SECRET, VIBED_* keys, SOLANA_RPC_PRIMARY, TELEGRAM_BOT_TOKEN
+> The demo needs no wallet and moves no funds. The public app uses **sandbox cards**. Trading, wallet transfers and Kamino operations can request **real mainnet transactions**.
 
-# Run Rust tests
-make test-backend
+[![DenPay reserve settings and calculation for a $1,220 example portfolio](docs/reserve.png)](https://denpay.rbexp.com/demo)
 
-# Build frontend & release backend
-make build
+## Follow the money
 
-# Run local dev
-make dev-backend
-make dev-frontend
+In the [demo](https://denpay.rbexp.com/demo), compare routes from Base to Solana, then step through a separate example portfolio.
+
+| Step | What happens |
+| --- | --- |
+| Reserve | A $1,000 target plus a 5% buffer protects $1,050 in the calculation. The $1,220 portfolio has $170 above that target. |
+| Estimate | A 35% allocation gives $59.50. The market adjustment lowers the spending estimate to **$56.52**. |
+| Sale | Selling for $300 after buying for $200 realizes $100 before fees. The simulated card receives **$35**. |
+| Purchase | An $18.40 charge leaves $16.60 on the card. The $0.60 round-up and $0.37 allocation queue **$0.97** toward a separately funded buy. |
+| Market drop | A 25% drop triggers the freeze rule. The next $5 charge is declined in the simulation. |
+
+Try raising the principal target to $1,500. The estimated limit and simulated top-up both fall to zero.
+
+## What runs today
+
+| Feature | Behavior |
+| --- | --- |
+| [Transfer](https://denpay.rbexp.com/#bridge) | Compare quotes from Relay, LI.FI and deBridge for USDC on Solana. Card funding tracks the provider’s payment status. |
+| [Trade](https://denpay.rbexp.com/#terminal) | Explore Vibed market data and review swaps in your wallet. The server can calculate weighted average cost from verified acquisitions. Swap credit and profit-based top-ups are disabled on the public deployment until trusted router IDs are configured. |
+| [Lend](https://denpay.rbexp.com/lending) | View Kamino rates, supply or withdraw SOL and USDC, borrow USDC against SOL, and repay debt. Each mainnet action requires wallet approval. |
+| [Cards](https://denpay.rbexp.com/#vault) | Test card payments, spending rules and purchase round-ups. Signed webhook processing records the debit and buy allocation together. |
+| Risk monitoring | Opt in to loan-to-value alerts and optional card freezes. Link Telegram under Cards for notifications. Freezing a card cannot prevent collateral liquidation. |
+
+The reserve limits **Harvest payment requests**. It does not lock wallet assets on-chain. Manual transfers remain under the user's control. Borrowed funds remain debt.
+
+## Run locally
+
+Use a Linux environment with Rust supporting edition 2024, Node.js 22.18+ and pnpm 9, PostgreSQL 17 and `pg_virtualenv` from `postgresql-common`.
+
+```sh
+git clone https://github.com/pandu926/denpay.git
+cd denpay
+(cd frontend && pnpm install --frozen-lockfile)
+./scripts/preview.sh
 ```
 
-## Security & Disclaimers
-- DenPay is a **non-custodial interface** and never stores user private keys.
-- Virtual cards are issued via Vibed infrastructure (not a bank).
-- Sensitive cardholder data (`number`, `cvv`, `details_url`, `wallet_link`) is strictly ephemeral (`Cache-Control: no-store`) and never persisted or logged.
+Open [localhost:8137/demo](http://127.0.0.1:8137/demo). The preview uses a temporary database and needs no API keys or `.env` file. Stop it with Ctrl+C. Live quotes and rates need internet access.
+
+## Verify the results
+
+The [recorded run](frontend/public/benchmark-results.json) covers **10,000 reserve calculations**, **1,000 market scenarios** and **1,000 duplicate webhook deliveries**. The replay test checks that a single purchase causes one debit and one buy allocation.
+
+```sh
+(cd backend && cargo test --locked --workspace)
+node --test frontend/tests/lending.mjs
+# Requires Python 3 with requests, PostgreSQL and network access
+./scripts/benchmarks.sh
+```
+
+See the [verification guide](docs/VERIFICATION.md) for the test method, wallet checks, deployment settings and limitations.
+
+## Code map
+
+- [Financial calculations](backend/crates/denpay-core/src) — reserve, risk, profit allocation, round-ups and quote ranking in Rust.
+- [API and workers](backend/crates/denpay-server/src) — Axum routes, wallet authentication, transaction verification and provider reconciliation.
+- [Database migrations](backend/migrations) — PostgreSQL tables and constraints for settlement, trade records and lending.
+- [Web app](frontend/src) — React and TypeScript views, wallet adapters and Kamino instruction checks.

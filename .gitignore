@@ -16,3 +16,10 @@ frontend/.vite/
 .DS_Store
 *.log
 *.bak
+
+# Local build and verification artifacts
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.venv/
+*.dump

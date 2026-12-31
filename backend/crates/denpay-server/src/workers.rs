@@ -13,6 +13,7 @@ use crate::state::AppState;
 
 /// Launches durable background workers backed by PostgreSQL state so they survive restarts.
 pub fn spawn_background_workers(state: AppState) {
+    tokio::spawn(crate::routes::lending::monitor(state.clone()));
     let s1 = state.clone();
     tokio::spawn(async move {
         activation_and_payment_poller(s1).await;
@@ -75,7 +76,10 @@ async fn activation_and_payment_poller(state: AppState) {
                         state.emit_telemetry(
                             "worker",
                             "Virtual Card Activated",
-                            format!("Card {vibed_card_id} switched on (last4: {})", last4.unwrap_or("****")),
+                            format!(
+                                "Card {vibed_card_id} switched on (last4: {})",
+                                last4.unwrap_or("****")
+                            ),
                             "ok",
                             Some(meta.latency_ms),
                             Some(true),
@@ -86,51 +90,17 @@ async fn activation_and_payment_poller(state: AppState) {
         }
 
         let pending_payments = sqlx::query(
-            "SELECT id, user_id, vibed_payment_id, status FROM payment_orders WHERE status IN ('waiting', 'paid', 'processing') AND created_at > NOW() - INTERVAL '25 hours' LIMIT 20",
+            "SELECT id, user_id, vibed_payment_id, status FROM payment_orders WHERE status IN ('waiting', 'paid', 'processing') ORDER BY updated_at LIMIT 20",
         )
         .fetch_all(&state.db)
         .await;
 
         if let Ok(rows) = pending_payments {
             for row in rows {
-                let id: Uuid = row.get("id");
-                let user_id: Uuid = row.get("user_id");
                 let pay_id: String = row.get("vibed_payment_id");
-                let old_status: String = row.get("status");
-
-                if let Ok((pay_json, _meta)) = state.vibed.get_payment(&pay_id).await {
-                    let new_status = pay_json
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&old_status);
-                    let card_id = pay_json.get("card_id").and_then(|v| v.as_str());
-                    let recv = pay_json
-                        .get("received_usdc")
-                        .and_then(|v| v.as_f64())
-                        .and_then(Decimal::from_f64)
-                        .unwrap_or(Decimal::ZERO);
-
-                    if new_status != old_status {
-                        let _ = sqlx::query(
-                            "UPDATE payment_orders SET status = $1, vibed_card_id = COALESCE($2, vibed_card_id), received_usdc = $3, updated_at = NOW() WHERE id = $4",
-                        )
-                        .bind(new_status)
-                        .bind(card_id)
-                        .bind(recv)
-                        .bind(id)
-                        .execute(&state.db)
-                        .await;
-
-                        if new_status == "underpaid" && recv > Decimal::ZERO {
-                            let _ = sqlx::query(
-                                "INSERT INTO user_credit_ledger (user_id, amount_usd, reason, ref_vibed_id) VALUES ($1, $2, 'payment.underpaid_auto_credit', $3) ON CONFLICT (ref_vibed_id) DO NOTHING",
-                            )
-                            .bind(user_id)
-                            .bind(recv)
-                            .bind(&pay_id)
-                            .execute(&state.db)
-                            .await;
-                        }
+                if let Ok((pay, _)) = state.vibed.get_payment(&pay_id).await {
+                    if let Err(e) = crate::settlement::sync(&state.db, &pay_id, &pay).await {
+                        tracing::warn!("Payment sync failed: {e}");
                     }
                 }
             }
@@ -145,7 +115,11 @@ async fn autonomous_risk_monitor(state: AppState) {
     let mut interval = tokio::time::interval(Duration::from_secs(90));
     loop {
         interval.tick().await;
-        if let Ok(tel) = state.terminal_intel.analyze_token_risk(SOL_WRAPPED_MINT).await {
+        if let Ok(tel) = state
+            .terminal_intel
+            .analyze_token_risk(SOL_WRAPPED_MINT)
+            .await
+        {
             let flash_crash = tel.change_1h_pct <= dec!(-0.12);
             state.emit_telemetry(
                 "risk_monitor",
@@ -237,12 +211,11 @@ async fn reconciliation_worker(state: AppState) {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(state.vibed.is_livemode());
 
-            let liability: Decimal = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(amount_usd), 0) FROM user_credit_ledger",
-            )
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(Decimal::ZERO);
+            let liability: Decimal =
+                sqlx::query_scalar("SELECT COALESCE(SUM(amount_usd), 0) FROM user_credit_ledger")
+                    .fetch_one(&state.db)
+                    .await
+                    .unwrap_or(Decimal::ZERO);
 
             let discrepancy = (vibed_bal - liability).round_dp(2);
             let low_alert = vibed_bal < dec!(25.00) && livemode;

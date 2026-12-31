@@ -1,5 +1,6 @@
 export interface PublicConfig {
   brand: string;
+  swap_verification: boolean;
   tagline: string;
   app_url: string;
   vibed_mode: string;
@@ -37,10 +38,7 @@ export function getOrCreateDemoId(): string {
   return id;
 }
 
-export async function apiRequest<T = any>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
+export async function apiRequest<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const demoId = getOrCreateDemoId();
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
@@ -63,10 +61,7 @@ export async function apiRequest<T = any>(
   }
 
   if (!res.ok) {
-    const msg =
-      json?.error?.message ||
-      json?.message ||
-      `Request failed (${res.status})`;
+    const msg = json?.error?.message || json?.message || `Request failed (${res.status})`;
     const err = new Error(msg) as Error & { code?: string; status?: number };
     err.code = json?.error?.code;
     err.status = res.status;
@@ -74,4 +69,16 @@ export async function apiRequest<T = any>(
   }
 
   return json as T;
+}
+
+// A submitted swap may need several slots to finalize. Retry reads, never signing.
+export async function verifyFinalized(path: string, body: unknown) {
+  for (let i = 0; ; i++) {
+    try {
+      return await apiRequest(path, { method: 'POST', body: JSON.stringify(body) });
+    } catch (e: any) {
+      if (i >= 8 || e.status !== 409 || !e.message.includes('finality')) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+  }
 }

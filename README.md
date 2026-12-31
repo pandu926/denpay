@@ -10,7 +10,7 @@ DenPay connects a Solana trading terminal, Kamino lending and a Vibed virtual ca
 
 [![DenPay reserve settings and calculation for a $1,220 example portfolio](docs/reserve.png)](https://denpay.rbexp.com/demo)
 
-## Follow the money
+## Follow the money in nine steps
 
 In the [demo](https://denpay.rbexp.com/demo), compare routes from Base to Solana, then step through a separate example portfolio.
 
@@ -18,11 +18,13 @@ In the [demo](https://denpay.rbexp.com/demo), compare routes from Base to Solana
 | --- | --- |
 | Reserve | A $1,000 target plus a 5% buffer protects $1,050 in the calculation. The $1,220 portfolio has $170 above that target. |
 | Estimate | A 35% allocation gives $59.50. The market adjustment lowers the spending estimate to **$56.52**. |
-| Sale | Selling for $300 after buying for $200 realizes $100 before fees. The simulated card receives **$35**. |
+| Kamino supply | Supply $900 of SOL and leave $320 in USDC. Change the projection period to compare supply interest and borrowing costs at current rates. |
+| Borrow | Draw 100 USDC against the SOL for an initial 11.11% loan-to-value ratio (LTV). The optional $20 card transfer uses borrowed funds and leaves the debt unchanged. |
+| Profit | The portfolio includes a $300 sale with a $200 cost. By default, $60 of the $100 profit repays debt, **$35** goes to the card and $5 stays in the wallet. |
 | Purchase | An $18.40 charge leaves $16.60 on the card. The $0.60 round-up and $0.37 allocation queue **$0.97** toward a separately funded buy. |
-| Market drop | A 25% drop triggers the freeze rule. The next $5 charge is declined in the simulation. |
+| Market drop | A 25% SOL drop leaves $675 in collateral against $40 of debt, raising LTV to 5.93%. The price drop triggers the freeze rule. The next $5 charge is declined in the simulation. |
 
-Try raising the principal target to $1,500. The estimated limit and simulated top-up both fall to zero.
+The projection assumes constant prices and rates. The repayment example excludes interest and fees. Try raising the principal target to $1,500. The estimated limit and simulated top-up both fall to zero.
 
 ## What runs today
 

@@ -1126,3 +1126,54 @@ details.limit {
     font-size: 10px;
   }
 }
+.demoToggle,
+.demoLinks {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  margin: 18px 0;
+}
+.demoToggle input {
+  accent-color: var(--lime);
+  width: 18px;
+  height: 18px;
+}
+.demoLinks {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.demoBar {
+  height: 7px;
+  background: #454850;
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.demoBar span {
+  display: block;
+  height: 100%;
+  background: var(--lime);
+}
+.proof .demoAlert {
+  color: #ffb5a2;
+}
+@media (max-width: 920px) {
+  .stepNav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .stepNav button {
+    width: auto;
+    text-align: left;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 375px) {
+  .stepNav button {
+    font-size: 11px;
+  }
+  .stepNav span {
+    padding: 4px 7px;
+  }
+}

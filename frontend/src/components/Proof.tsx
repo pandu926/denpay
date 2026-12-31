@@ -30,18 +30,64 @@ function Line({ name, value }: { name: string; value: string }) {
     </div>
   );
 }
-const steps = ['Transfer', 'Reserve', 'Profit', 'Purchase', 'Market drop', 'Summary'];
-const initial = { floor: 1000, buffer: 5, split: 35, shock: 25 };
+const steps = [
+  'Transfer',
+  'Reserve',
+  'Kamino',
+  'Borrow',
+  'Profit',
+  'Purchase',
+  'DCA',
+  'Risk',
+  'Summary',
+];
+const initial = {
+  floor: 1000,
+  buffer: 5,
+  split: 35,
+  shock: 25,
+  loan: 100,
+  use_credit: false,
+  days: 90,
+};
+type Market = { SOL: { supply: string }; USDC: { borrow: string }; checked: string };
+const percent = (value: unknown) => (Number(value) * 100).toFixed(2) + '%';
+const total = (label: string, value: string) => (
+  <div className="receiptTotal">
+    <small>{label}</small>
+    <strong>{value}</strong>
+  </div>
+);
 export function Demo() {
   const [step, setStep] = useState(0);
   function go(next: number) {
     setStep(next);
     requestAnimationFrame(() => {
-      if (window.scrollY > 100)
+      if (window.scrollY > 100 || window.innerWidth <= 760)
         document.querySelector('.stepNav')?.scrollIntoView({ block: 'start' });
     });
   }
   const [params, change] = useState(initial);
+  const [rates, setRates] = useState<Market>();
+  const [rateError, setRateError] = useState(false);
+  const [rateTry, retryRates] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setRateError(false);
+    setRates(undefined);
+    apiRequest<Market>('/api/lending/market')
+      .then((data) => {
+        if (active) setRates(data);
+      })
+      .catch(() => {
+        if (active) setRateError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [rateTry]);
+  const project = (balance: number, apy: string) =>
+    balance * ((1 + Number(apy)) ** (params.days / 365) - 1);
   const [chain, choose] = useState(8453);
   const [routes, setRoutes] = useState<any[] | null>(null);
   const [result, setResult] = useState<any>();
@@ -64,15 +110,22 @@ export function Demo() {
       active = false;
     };
   }, [chain, retry]);
+  const query = new URLSearchParams(
+    Object.entries(params)
+      .filter(([k]) => k !== 'days')
+      .map(([k, v]) => [k, String(v)]),
+  ).toString();
   useEffect(() => {
     let active = true;
     setError(false);
-    const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
     const timer = setTimeout(
       () =>
         apiRequest('/api/demo?' + query)
           .then((v) => {
-            if (active) setResult(v);
+            if (active) {
+              if (!v.debt) throw Error();
+              setResult(v);
+            }
           })
           .catch(() => {
             if (active) setError(true);
@@ -83,9 +136,13 @@ export function Demo() {
       active = false;
       clearTimeout(timer);
     };
-  }, [params, retry]);
+  }, [query, retry]);
+  function update(patch: Partial<typeof initial>) {
+    if (patch.days === undefined) setResult(null);
+    change((prev) => ({ ...prev, ...patch }));
+  }
   const range = (
-    key: keyof typeof initial,
+    key: Exclude<keyof typeof initial, 'use_credit'>,
     label: string,
     min: number,
     max: number,
@@ -94,7 +151,13 @@ export function Demo() {
     <label className="range">
       <span className="row">
         {label}
-        <b>{key === 'floor' ? money(params[key]) : params[key] + '%'}</b>
+        <b>
+          {key === 'floor' || key === 'loan'
+            ? money(params[key])
+            : key === 'days'
+              ? params.days + ' days'
+              : params[key] + '%'}
+        </b>
       </span>
       <input
         type="range"
@@ -102,20 +165,22 @@ export function Demo() {
         max={max}
         step={step}
         value={params[key]}
-        onChange={(e) => {
-          setResult(null);
-          change({ ...params, [key]: Number(e.target.value) });
-        }}
+        aria-label={label}
+        onChange={(e) => update({ [key]: Number(e.target.value) })}
       />
     </label>
   );
   const r = result;
+  const d = r?.debt;
   const title = [
     'Compare transfer routes',
     'Set your reserve',
-    'Use a share of profit',
-    'Make a purchase',
-    'Test the freeze rule',
+    'Supply SOL on Kamino',
+    'Borrow against SOL',
+    'Split the trading profit',
+    'Buy a coffee',
+    'Save toward a SOL purchase',
+    'Stress-test the loan',
     'Review the numbers',
   ][step];
   return (
@@ -126,8 +191,8 @@ export function Demo() {
           <small>Interactive demo · About one minute</small>
           <h1>Spend your profits. Keep your principal.</h1>
           <p>
-            Quotes come from bridge providers. All balances, trades and card actions here are
-            simulated. No wallet or payment required.
+            Bridge quotes and Kamino rates come from providers. All transactions are simulated. No
+            wallet required.
           </p>
         </div>
         <div className="stepNav">
@@ -188,65 +253,142 @@ export function Demo() {
             {step === 2 && (
               <>
                 <p>
-                  A sale for $300 with a $200 purchase cost leaves $100 in profit. The example
-                  excludes fees.
+                  Supply $900 of the portfolio as SOL collateral on Kamino. The other $320 stays in
+                  USDC. Supplying SOL keeps you exposed to price changes.
                 </p>
-                {range('split', 'Share for the card', 0, 50, 5)}
-                {r && (
-                  <>
-                    <Line
-                      name="Eligible profit"
-                      value={money(Math.min(r.profit, r.shield.harvestable_alpha_usd))}
-                    />
-                    <Line name="Test top-up" value={money(r.loaded)} />
-                    {Number(r.loaded) === 0 && (
-                      <p>No top-up. The allocation is below the $9 example minimum.</p>
-                    )}
-                  </>
+                {range('days', 'Projection period', 30, 360, 30)}
+                <Line name="SOL supply APY" value={rates ? percent(rates.SOL.supply) : '—'} />
+                <Line name="USDC borrow APY" value={rates ? percent(rates.USDC.borrow) : '—'} />
+                {rates ? (
+                  <p>
+                    Kamino main market · Rates checked{' '}
+                    {new Date(rates.checked).toLocaleTimeString()}. Rates vary.
+                  </p>
+                ) : (
+                  <button className="btn" onClick={() => retryRates((x) => x + 1)}>
+                    {rateError ? 'Rates unavailable · Retry' : 'Checking rates…'}
+                  </button>
                 )}
               </>
             )}
-            {step === 3 && r && (
+            {step === 3 && (
               <>
                 <p>
-                  {Number(r.charged) > 0
-                    ? 'An $18.40 purchase queues the round-up and 2% for a future buy. You fund the buy separately.'
-                    : 'The test charge was declined. The card needs $18.40.'}
+                  Borrow USDC against the supplied SOL. DenPay checks a 30% loan-to-value limit with
+                  a 1% buffer on new debt.
                 </p>
-                <Line name="Round-up" value={money(r.dca.roundup_usd)} />
-                <Line name="2% allocation" value={money(r.dca.cashback_usd)} />
-                <Line name="Pending buy" value={money(r.dca.total_added_usd)} />
-                <p>{money(Math.max(0, 1 - r.dca.total_added_usd))} to the $1 minimum.</p>
+                {range('loan', 'Loan request', 0, 300, 25)}
+                <label className="demoToggle">
+                  <input
+                    type="checkbox"
+                    checked={params.use_credit}
+                    onChange={(e) => update({ use_credit: e.target.checked })}
+                  />
+                  Use $20 of the loan for the card
+                </label>
+                <p>
+                  {d?.blocked
+                    ? 'Request blocked. Try $250 or less.'
+                    : params.use_credit && d && Number(d.credit_card) === 0
+                      ? 'Credit top-up skipped. Check your loan amount and reserve.'
+                      : 'Borrowed USDC incurs interest, including the amount left in your wallet.'}
+                </p>
               </>
             )}
             {step === 4 && (
               <>
                 <p>
-                  A 12% hourly drop or 15% drawdown triggers the freeze rule. Try a smaller drop to
-                  compare.
+                  The portfolio includes a $300 sale that cost $200. Use up to $60 of that profit to
+                  repay debt and choose how much goes to the card.
                 </p>
-                {range('shock', 'One-hour decline', 0, 50, 1)}
-                {r && (
+                {range('split', 'Card share of eligible profit', 0, 40, 5)}
+                {d && (
                   <>
-                    <Line
-                      name="Risk engine"
-                      value={r.risk.should_freeze_cards ? 'Freeze requested' : 'No freeze'}
-                    />
-                    <Line name="Next $5 charge" value={r.decision} />
+                    <Line name="Realized profit" value={money(r.profit)} />
+                    <Line name="Eligible for allocation" value={money(d.eligible)} />
+                    <Line name="Kept in wallet from profit" value={money(d.retained)} />
                   </>
                 )}
+                <p>
+                  Fees and projected interest are excluded. In the app each payment needs approval.
+                </p>
               </>
             )}
             {step === 5 && r && (
               <>
-                <p>Results from the DenPay calculation engine. No funds moved.</p>
-                <Line name="Profit allocated" value={money(r.loaded)} />
-                <Line name="Card purchase" value={money(r.charged)} />
-                <Line name="Pending buy" value={money(r.dca.total_added_usd)} />
-                <Line name="Test decision" value={r.decision} />
-                <a className="textlink mt-4" href="/benchmarks">
-                  See test results <ArrowUpRight size={15} />
-                </a>
+                <p>Try a purchase with the simulated virtual card.</p>
+                <Line name="From profit" value={money(d.profit_card)} />
+                <Line name="From borrowed USDC" value={money(d.credit_card)} />
+                <Line name="Card before purchase" value={money(r.loaded)} />
+                <Line
+                  name="Purchase · $18.40"
+                  value={Number(r.charged) > 0 ? 'Approved' : 'Declined'}
+                />
+                {Number(r.charged) === 0 && (
+                  <p>
+                    Insufficient balance. Increase the allocation or lower the reserve. Profit
+                    top-ups start at $9.
+                  </p>
+                )}
+              </>
+            )}
+            {step === 6 && r && (
+              <>
+                <p>
+                  {Number(r.charged) > 0
+                    ? 'Round $18.40 up to $19 and add 2% of the purchase to a future SOL buy.'
+                    : 'The purchase was declined. Nothing enters the queue.'}
+                </p>
+                <Line name="Round-up" value={money(r.dca.roundup_usd)} />
+                <Line name="2% allocation" value={money(r.dca.cashback_usd)} />
+                <Line name="Queued for SOL" value={money(r.dca.total_added_usd)} />
+                <p>
+                  {money(Math.max(0, 1 - r.dca.total_added_usd))} to the $1 minimum. Buying requires
+                  separate wallet funds and approval.
+                </p>
+              </>
+            )}
+            {step === 7 && (
+              <>
+                <p>
+                  A 12% hourly drop or 15% portfolio drawdown triggers the card freeze. A frozen
+                  card cannot stop liquidation.
+                </p>
+                {range('shock', 'SOL decline in one hour', 0, 80, 1)}
+                {d && (
+                  <>
+                    <Line name="Collateral after drop" value={money(d.stressed_collateral)} />
+                    <Line name="LTV after repayment" value={percent(d.ltv)} />
+                    <Line name="Stressed LTV" value={percent(d.stressed_ltv)} />
+                    <p className={d.warning ? 'demoAlert' : ''}>
+                      {d.warning
+                        ? 'High LTV. DenPay would pause new borrowing.'
+                        : Number(d.outstanding)
+                          ? 'Below the 30% alert level.'
+                          : 'No outstanding debt.'}{' '}
+                      Kamino sets the actual liquidation threshold.
+                    </p>
+                  </>
+                )}
+              </>
+            )}
+            {step === 8 && r && (
+              <>
+                <p>Simulated results. No funds moved.</p>
+                <Line name="SOL supplied · opening value" value={money(d.collateral)} />
+                <Line name="USDC borrowed" value={money(d.borrowed)} />
+                <Line name="Repaid from profit" value={money(d.repaid)} />
+                <Line name="Remaining debt" value={money(d.outstanding)} />
+                <Line name="Stressed LTV" value={percent(d.stressed_ltv)} />
+                <Line name="Pending SOL buy" value={money(r.dca.total_added_usd)} />
+                <div className="demoLinks">
+                  <a className="textlink" href="/lending">
+                    Explore Kamino <ArrowUpRight size={15} />
+                  </a>
+                  <a className="textlink" href="/benchmarks">
+                    Test results <ArrowUpRight size={15} />
+                  </a>
+                </div>
               </>
             )}
             {error && (
@@ -256,22 +398,11 @@ export function Demo() {
             )}
           </div>
           <div className="demoReceipt" aria-live="polite">
-            {step >= 2 ? (
-              <VirtualCard card={{ frozen: step >= 4 && r?.risk.should_freeze_cards }} />
-            ) : (
-              <div className="receiptTotal">
-                <small>Example portfolio</small>
-                <strong>$1,220.00</strong>
-              </div>
-            )}
-            {r ? (
+            {!r ? (
+              <small>{error ? 'Calculation unavailable' : 'Calculating…'}</small>
+            ) : step <= 1 ? (
               <>
-                {step >= 2 && (
-                  <Line
-                    name="Simulated card balance"
-                    value={money(step === 2 ? r.loaded : r.remaining)}
-                  />
-                )}
+                {total('Example portfolio', '$1,220.00')}
                 <Line name="Principal + buffer" value={money(r.shield.protected_threshold_usd)} />
                 <Line
                   name="Above target before top-up"
@@ -297,21 +428,74 @@ export function Demo() {
                       name="Estimated spending limit"
                       value={money(r.shield.safe_spend_ceiling_usd)}
                     />
-                    <p>
-                      A planning estimate. The next step checks how much profit the sale actually
-                      earned.
-                    </p>
+                    <p>The sale and loan steps determine the actual simulated card balance.</p>
                   </>
                 )}
-                {step >= 2 && (
-                  <Line
-                    name="Portfolio after top-up, before shock"
-                    value={money(1220 - r.loaded)}
-                  />
-                )}
+              </>
+            ) : step === 2 ? (
+              <>
+                {total('SOL supplied', money(d.collateral))}
+                <div className="demoBar">
+                  <span style={{ width: '73.77%' }} />
+                </div>
+                <Line name="USDC in wallet" value="$320.00" />
+                <Line name="Total equity" value="$1,220.00" />
+                <Line
+                  name={params.days + '-day supply interest'}
+                  value={rates ? money(project(d.collateral, rates.SOL.supply)) : '—'}
+                />
+                <p>
+                  Assumes a constant SOL price and APY. Projected interest is excluded from the card
+                  balance.
+                </p>
+              </>
+            ) : step === 3 ? (
+              <>
+                {total('Simulated loan', money(d.borrowed))}
+                <Line name="Loan-to-value" value={percent(d.initial_ltv)} />
+                <Line
+                  name={params.days + '-day borrowing cost'}
+                  value={rates ? money(project(d.borrowed, rates.USDC.borrow)) : '—'}
+                />
+                <Line name="Loan sent to card" value={money(d.credit_card)} />
+                <Line name="Loan left in wallet" value={money(d.borrowed - d.credit_card)} />
+                <p>Drawing a loan increases cash and debt equally. It creates no profit.</p>
+              </>
+            ) : step === 4 ? (
+              <>
+                {total('Debt after repayment', money(d.outstanding))}
+                <Line name="Loan principal" value={money(d.borrowed)} />
+                <Line name="Repaid from profit" value={money(d.repaid)} />
+                <Line name="Profit sent to card" value={money(d.profit_card)} />
+                <Line name="Borrowed funds on card" value={money(d.credit_card)} />
+                <Line name="Total card balance" value={money(r.loaded)} />
+                {Number(d.profit_card) === 0 && <p>Profit allocation is below the $9 minimum.</p>}
               </>
             ) : (
-              <small>Calculation pending</small>
+              <>
+                <VirtualCard card={{ frozen: step >= 7 && r.risk.should_freeze_cards }} />
+                <Line name="Simulated card balance" value={money(r.remaining)} />
+                {step <= 6 ? (
+                  <>
+                    <Line name="Purchase charged" value={money(r.charged)} />
+                    <Line name="Outstanding debt" value={money(d.outstanding)} />
+                  </>
+                ) : (
+                  <>
+                    {step === 8 && (
+                      <>
+                        <Line name="Profit + credit loaded" value={money(r.loaded)} />
+                        <Line name="Purchase charged" value={money(r.charged)} />
+                      </>
+                    )}
+                    <Line
+                      name="Card status"
+                      value={r.risk.should_freeze_cards ? 'Frozen' : 'Active'}
+                    />
+                    <Line name="Next $5 charge" value={r.decision} />
+                  </>
+                )}
+              </>
             )}
           </div>
         </section>
@@ -320,13 +504,16 @@ export function Demo() {
             <ArrowLeft size={16} />
             Back
           </button>
-          {step < 5 ? (
+          {step < steps.length - 1 ? (
             <button className="btn primary" disabled={!r || error} onClick={() => go(step + 1)}>
               {
                 [
                   'Set reserve',
-                  'Review sale',
+                  'Supply SOL',
+                  'Explore borrowing',
+                  'Review profit',
                   'Try $18.40 purchase',
+                  'See round-up',
                   'Test market drop',
                   'View summary',
                 ][step]
@@ -339,6 +526,8 @@ export function Demo() {
               onClick={() => {
                 go(0);
                 change(initial);
+                setResult(null);
+                retryRates((n) => n + 1);
                 choose(8453);
                 reload(retry + 1);
               }}

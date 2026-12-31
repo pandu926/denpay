@@ -12,6 +12,7 @@ Install the [preview dependencies](../README.md#run-locally). Run commands from 
 | `node --test frontend/tests/lending.mjs` | Unsigned Kamino deposit fixtures, amount and instruction validation, and cent rounding |
 | `(cd backend && cargo test -p denpay-server public_market -- --ignored)` | Public Kamino data using an example wallet from the API documentation |
 | `./scripts/benchmarks.sh` | Deterministic scenarios, quote sampling and a temporary PostgreSQL integration test |
+| `python3 scripts/demo_browser_test.py` | All nine steps at desktop and mobile widths, including loan rejection, optional credit, reserve limits and reset. Run the preview first. This check needs network access to Kamino. |
 | `python3 scripts/lending_browser_test.py` | Wallet review, cancellation, amount mismatch, simulated finality and mobile layout. Start `./scripts/preview.sh` in another terminal first. |
 
 The browser test intercepts authentication, wallet and transaction calls. It never needs a private key. The preview and benchmark scripts use temporary databases. The benchmark replaces [the results file](../frontend/public/benchmark-results.json) after a successful run. Restart the preview to see the new numbers.

@@ -12,9 +12,18 @@ pub struct Scenario {
     buffer: u8,
     split: u8,
     shock: u8,
+    #[serde(default)]
+    loan: u16,
+    #[serde(default)]
+    use_credit: bool,
 }
 pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError> {
-    if !(500..=2000).contains(&s.floor) || s.buffer > 50 || s.split > 50 || s.shock > 80 {
+    if !(500..=2000).contains(&s.floor)
+        || s.buffer > 50
+        || s.split > 50
+        || s.shock > 80
+        || s.loan > 300
+    {
         return Err(AppError::BadRequest("Invalid scenario".into()));
     }
     let pct = |n: u8| Decimal::from(n) / dec!(100);
@@ -31,16 +40,41 @@ pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError>
         drawdown_pct: Decimal::ZERO,
     });
     let profit = dec!(300) - dec!(200);
-    let allocation = compute_harvest_allocation(
-        profit.min(shield.harvestable_alpha_usd),
-        pct(s.split),
-        dec!(9),
-    );
-    let card = if allocation.meets_card_min_topup {
+    // The opening equity already includes the sale. Supplying SOL and drawing USDC
+    // change the asset mix, not net equity. Loan proceeds never increase eligible profit.
+    let collateral = dec!(900);
+    let request = Decimal::from(s.loan);
+    let blocked = request * dec!(1.01) >= collateral * dec!(0.30);
+    let borrowed = if blocked { Decimal::ZERO } else { request };
+    let eligible = profit.min(shield.harvestable_alpha_usd);
+    let allocation = compute_harvest_allocation(eligible, pct(s.split), dec!(9));
+    let profit_card = if allocation.meets_card_min_topup {
         allocation.allocated_to_card_usd
     } else {
         Decimal::ZERO
     };
+    let credit_card = if s.use_credit
+        && borrowed >= dec!(20)
+        && shield.harvestable_alpha_usd >= profit_card + dec!(20)
+    {
+        dec!(20)
+    } else {
+        Decimal::ZERO
+    };
+    let card = profit_card + credit_card;
+    let repaid = borrowed.min(profit * dec!(0.60)).min(profit - profit_card);
+    let outstanding = borrowed - repaid;
+    let retained = profit - repaid - profit_card;
+    let stressed = collateral * (Decimal::ONE - pct(s.shock));
+    let ltv = |debt: Decimal, assets: Decimal| (debt / assets).round_dp(6);
+    let debt = json!({
+       "collateral":collateral,"borrowed":borrowed,"blocked":blocked,
+       "initial_ltv":ltv(borrowed,collateral),"repaid":repaid,"outstanding":outstanding,
+       "retained":retained,"profit_card":profit_card,"credit_card":credit_card,
+       "stressed_collateral":stressed,"ltv":ltv(outstanding,collateral),
+       "stressed_ltv":ltv(outstanding,stressed),"warning":outstanding>=stressed*dec!(0.30),
+       "eligible":eligible
+    });
     let purchase = dec!(18.40);
     let charged = if card >= purchase {
         purchase
@@ -60,7 +94,7 @@ pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError>
     let risk = evaluate_risk_state(&RiskEvaluationInput {
         current_state: RiskState::Healthy,
         peak_equity_usd: peak,
-        current_equity_usd: peak * (Decimal::ONE - pct(s.shock)),
+        current_equity_usd: peak - (collateral - stressed),
         principal_floor_usd: floor,
         max_drawdown_pct: dec!(0.15),
         one_hour_change_pct: -pct(s.shock),
@@ -70,6 +104,48 @@ pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError>
     });
     let remaining = card - charged;
     Ok(Json(
-        json!({"shield":shield,"profit":profit,"loaded":card,"charged":charged,"remaining":remaining,"dca":dca,"risk":risk,"decision":if risk.should_freeze_cards{"Declined · card frozen"}else if remaining<dec!(5){"Declined · insufficient funds"}else{"Approved"}}),
+        json!({"debt":debt,"shield":shield,"profit":profit,"loaded":card,"charged":charged,"remaining":remaining,"dca":dca,"risk":risk,"decision":if risk.should_freeze_cards{"Declined · card frozen"}else if remaining<dec!(5){"Declined · insufficient funds"}else{"Approved"}}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    async fn run(loan: u16, split: u8, use_credit: bool, shock: u8, floor: u32) -> Value {
+        preview(Query(Scenario {
+            floor,
+            buffer: 5,
+            split,
+            loan,
+            use_credit,
+            shock,
+        }))
+        .await
+        .unwrap()
+        .0
+    }
+    #[tokio::test]
+    async fn separate_credit_and_profit() {
+        let v = run(100, 35, false, 25, 1000).await;
+        assert_eq!(v["debt"]["outstanding"], "40.00");
+        assert_eq!(v["debt"]["retained"], "5.00");
+        assert_eq!(v["loaded"], "35.00");
+        assert_eq!(v["dca"]["total_added_usd"], "0.97");
+        assert_eq!(v["risk"]["should_freeze_cards"], true);
+        let v = run(100, 15, true, 0, 1000).await;
+        assert_eq!(v["debt"]["profit_card"], "15.00");
+        assert_eq!(v["debt"]["credit_card"], "20");
+        assert_eq!(v["debt"]["retained"], "25.00");
+        assert_eq!(v["decision"], "Approved");
+    }
+    #[tokio::test]
+    async fn reserve_and_debt_bounds() {
+        for (loan, blocked) in [(0, false), (250, false), (275, true), (300, true)] {
+            let v = run(loan, 35, true, 80, 1500).await;
+            assert_eq!(v["debt"]["blocked"], blocked);
+            assert_eq!(v["debt"]["warning"], loan == 250);
+            assert_eq!(v["loaded"], "0");
+            assert_eq!(v["charged"], "0");
+        }
+    }
 }

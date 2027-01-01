@@ -70,9 +70,19 @@ The worker waits for finality before requesting a top-up. Each redemption has a 
 
 Run `./smart-account/local.sh` on a firewalled development machine with Agave 4.0, Cargo and SBF tools v1.57. Agave may expose RPC and faucet ports on all interfaces. On Linux as root the script uses systemd to limit traffic to localhost. Run `cd frontend && pnpm install --frozen-lockfile && node --test tests/*.mjs && pnpm dev` in a second terminal. Open [the local simulator](http://127.0.0.1:5173/smart-account?local). Its per-owner SPL mint, 5% simple APR and internal card ledger are synthetic. Reloading ends the temporary wallet session.
 
-## Scope
+## Dashboard
 
-The nine-step simulation illustrates cross-chain quotes, borrowing, profit allocation, round-ups and a card freeze. Market and quote endpoints expose reference data only. Mainnet transaction preparation, trading, bridge execution, Telegram and legacy card routes are disabled in the public build. The settlement benchmark uses isolated mock providers.
+| Tab | What you can do |
+| --- | --- |
+| [Overview](https://denpay.rbexp.com/app) | Deposit Devnet USDC, authorize refills, make the test purchase and withdraw. |
+| [Transfer](https://denpay.rbexp.com/app#bridge) | Compare read-only quotes from six source networks to Solana. |
+| [Trade](https://denpay.rbexp.com/app#terminal) | Search Vibed markets and inspect charts. Practice buys and sells with a separate $1,000 paper balance. The simulation applies a 0.7% fee, uses the displayed price and excludes slippage. Paper gains can be routed to a paper card. |
+| [Lend](https://denpay.rbexp.com/app#lending) | View Kamino reference rates and simulate SOL supply, withdrawal, borrowing and repayment. Use the Devnet deposit link for test USDC. |
+| [Cards](https://denpay.rbexp.com/app#vault) | Sign in with the owner wallet to inspect Vibed Sandbox activity and freeze or unfreeze a test card. |
+| [System](https://denpay.rbexp.com/app#telemetry) | Inspect server readiness and the recorded Devnet run. |
+| [Advanced](https://denpay.rbexp.com/app#advanced) | Model principal protection, allocation of profit, round-ups, extra savings and crash protection on a shared example portfolio. |
+
+Paper trading uses browser session storage. The lending calculator and strategy simulator have separate example balances. Market history comes from Vibed with Binance SOL/USDC candles as a fallback for SOL. Mainnet orders, cross-chain execution and Telegram automation remain disabled. The settlement benchmark uses isolated mock providers.
 
 ## Run locally
 

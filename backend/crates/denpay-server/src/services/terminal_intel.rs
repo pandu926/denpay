@@ -46,7 +46,7 @@ impl VibedTerminalServerClient {
         }
     }
 
-    async fn get_json(&self, path: &str) -> Result<Value, String> {
+    pub(crate) async fn get_json(&self, path: &str) -> Result<Value, String> {
         if self.publishable_key.is_empty() {
             return Err("VIBED_TERMINAL_KEY not set".into());
         }

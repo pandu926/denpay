@@ -1,14 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, RotateCcw, Coffee, Check, ArrowRight } from 'lucide-react';
-import { Brand } from './Navbar';
+import { Brand, tabs } from './Navbar';
 import { detectSolanaWallets } from '../lib/wallets';
 import { instruction, sandbox, unit } from '../lib/smart';
 import { accounts, cardBinding, earnIx, position, refillOperator } from '../lib/earn';
+import { LendingDesk, SystemPanel } from './Desk';
+const Trade = lazy(async () => ({ default: (await import('./TerminalView')).TerminalView }));
+import { currentTool, ToolLinks, tools } from './StrategyNav';
 import './Spend.css';
+const Strategies = lazy(async () => ({ default: (await import('./Proof')).Demo }));
 
 type Client = Awaited<ReturnType<typeof sandbox>>;
 type Position = Awaited<ReturnType<typeof position>>;
-type Status = { stage: string; balance?: number; completed?: boolean; busy?: boolean };
+type Status = {
+  frozen?: boolean;
+  stage: string;
+  balance?: number;
+  completed?: boolean;
+  busy?: boolean;
+};
 const money = (n: number) => '$' + n.toFixed(2);
 const amount = (n: number) =>
   (n / unit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -150,12 +160,20 @@ function QuickDemo() {
     </>
   );
 }
-function Dashboard() {
+function Dashboard({ page }: { page: string }) {
   const [client, setClient] = useState<Client>();
   const [data, setData] = useState<Position>();
+  const [history, showHistory] = useState<{ type: string; amount: number; status: string }[]>();
   const [card, setCard] = useState<Status>({ stage: 'Off' });
   const [tab, select] = useState('Deposit');
   const [input, change] = useState('20');
+  useEffect(() => {
+    if (page === 'vault' || page === 'deposit') {
+      select(page === 'vault' ? 'Spend' : 'Deposit');
+      allow(false);
+      notify('');
+    }
+  }, [page]);
   const [consent, allow] = useState(false);
   const [busy, lock] = useState(false);
   const [notice, notify] = useState('');
@@ -198,7 +216,7 @@ function Dashboard() {
     const challenge = await post({ action: 'challenge', address });
     const message = [
       'denpay.rbexp.com',
-      'Open a 1-hour Vibed Sandbox session to view your test card and request a $9.10 test purchase.',
+      'Open a 1-hour Vibed Sandbox session to view, freeze or unfreeze your test card and request a $9.10 test purchase.',
       'No transfer or mainnet access.',
       address,
       challenge.token,
@@ -213,6 +231,7 @@ function Dashboard() {
   async function call(c: Client, action: string) {
     const result = await post({ action, address: c.owner.toBase58(), token: token.current });
     setCard(result);
+    if (action === 'spend') showHistory(undefined);
   }
   useEffect(() => {
     if (!client || !token.current || busy || !active || card.completed) return;
@@ -247,6 +266,17 @@ function Dashboard() {
       }
       if (!client) return;
       const { owner, rpc } = client;
+      if (['history', 'freeze', 'unfreeze'].includes(action)) {
+        if (!token.current) await session(client);
+        const result = await post({ action, address, token: token.current });
+        if (!result.transactions) {
+          notify('No sandbox card yet. Enable refills after depositing.');
+          return;
+        }
+        setCard(result);
+        showHistory(result.transactions);
+        return;
+      }
       const p = await refresh(client);
       if (action === 'refresh') return;
       if (action === 'spend') {
@@ -315,6 +345,7 @@ function Dashboard() {
       } else
         notify(action === 'withdraw' ? 'Returned to your wallet.' : 'Automatic refills stopped.');
     } catch (e) {
+      if ((e as Error).message.includes('Session expired')) token.current = '';
       notify((e as Error).message.split('\n')[0].slice(0, 145));
     } finally {
       lock(false);
@@ -332,7 +363,7 @@ function Dashboard() {
   return (
     <>
       <section>
-        <Card label="Vibed Sandbox" balance={active ? card.balance : undefined} />
+        <Card label={card.frozen ? 'Sandbox · Frozen' : 'Vibed Sandbox'} balance={card.balance} />
         <Row name="Wallet USDC" value={client ? amount(wallet) : '—'} />
         <Row name="Kamino receipts" value={client ? amount(shares) : '—'} />
         <Row name="Vault USDC" value={client ? amount(cash) : '—'} />
@@ -340,6 +371,30 @@ function Dashboard() {
           Redemptions stay in your vault. Card loads use separate test credits. No real purchases or
           guaranteed returns.
         </p>
+        {client && page === 'vault' && (
+          <>
+            <div className="qlinks">
+              <button disabled={busy || card.busy} onClick={() => run('history')}>
+                {history ? 'Refresh transactions' : 'View card & transactions'}
+              </button>
+              {history && (
+                <button
+                  disabled={busy || card.busy}
+                  onClick={() => run(card.frozen ? 'unfreeze' : 'freeze')}
+                >
+                  {card.frozen ? 'Unfreeze test card' : 'Freeze test card'}
+                </button>
+              )}
+            </div>
+            {history?.map((t, i) => (
+              <Row
+                key={i}
+                name={t.type + ' · ' + t.status}
+                value={(t.amount < 0 ? '−' : '+') + money(Math.abs(t.amount))}
+              />
+            ))}
+          </>
+        )}
         {active && (
           <p>
             Refills are enabled. Disconnecting leaves them on until the permission expires. Stop
@@ -468,7 +523,9 @@ function Dashboard() {
                       {card.stage} · {amount(room)} USDC of daily allowance left. Permission ends at{' '}
                       {new Date(data!.expiry * 1000).toLocaleTimeString()}.
                     </p>
-                    {card.completed ? (
+                    {card.frozen ? (
+                      <p>Card frozen. Open Cards and view transactions to unfreeze it.</p>
+                    ) : card.completed ? (
                       <p>
                         <Check size={18} /> Test purchase complete. The card returned to $10.
                       </p>
@@ -546,15 +603,96 @@ function Dashboard() {
 }
 export default function Spend() {
   const demo = location.pathname.replace(/\/$/, '') === '/demo';
+  const [page, setPage] = useState(location.hash.slice(1) || 'overview');
+  const [tool, setTool] = useState(currentTool);
+  const [last, remember] = useState(tool);
+  useEffect(() => {
+    function navigate() {
+      setPage(location.hash.slice(1) || 'overview');
+      const next = currentTool();
+      if (next >= 0) remember(next);
+      setTool(next);
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
+  const advanced = !demo && tool >= 0;
+  const active =
+    tool === 0 ? 'bridge' : advanced ? 'advanced' : page === 'deposit' ? 'overview' : page;
+  const basic = !advanced && !['telemetry', 'terminal', 'lending'].includes(page);
   return (
-    <div className="quick">
+    <div className={demo ? 'quick' : 'quick accountShell'}>
       <header>
         <a href="/">
           <Brand />
         </a>
         <a href={demo ? '/app' : '/demo'}>{demo ? 'Open Devnet app' : 'Wallet-free demo'} ↗</a>
       </header>
-      <main>{demo ? <QuickDemo /> : <Dashboard />}</main>
+      {demo ? (
+        <main>
+          <QuickDemo />
+        </main>
+      ) : (
+        <>
+          <nav className="deskNav" aria-label="Main">
+            {tabs.map(([id, label, Icon]) => (
+              <a key={id} href={'#' + id} aria-current={active === id ? 'page' : undefined}>
+                <Icon size={17} />
+                {label}
+              </a>
+            ))}
+            <a
+              href={'#' + (last > 0 ? tools[last][0] : 'advanced')}
+              aria-current={active === 'advanced' ? 'page' : undefined}
+            >
+              Advanced
+            </a>
+          </nav>
+          <div hidden={!basic}>
+            {page === 'vault' && (
+              <div className="cardTools">
+                <b>Vibed Sandbox</b>
+                <a href="#purchase">Test payment</a>
+                <a href="#dca">Spend to DCA</a>
+                <a href="#risk">Crash Shield</a>
+              </div>
+            )}
+            <main className="basicAccount">
+              <Dashboard page={page} />
+            </main>
+            <ToolLinks selected={-1} />
+          </div>
+          {page === 'terminal' && (
+            <main className="desk tradeDesk">
+              <div className="row">
+                <h1>Trade</h1>
+                <span>Vibed market data · Paper orders</span>
+              </div>
+              <Suspense fallback={<p>Loading markets…</p>}>
+                <Trade />
+              </Suspense>
+            </main>
+          )}
+          {page === 'telemetry' && <SystemPanel />}
+          <div hidden={page !== 'lending'}>
+            <LendingDesk />
+          </div>
+          {last >= 0 && (
+            <div hidden={!advanced}>
+              <Suspense
+                fallback={
+                  <div className="strategyLoading" role="status">
+                    Loading advanced tools…
+                  </div>
+                }
+              >
+                <Strategies tool={last} />
+              </Suspense>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

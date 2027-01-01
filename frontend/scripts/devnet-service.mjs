@@ -43,7 +43,7 @@ function save() {
 const running = new Set();
 async function run(address, buy = false) {
   const entry = db.accounts[address];
-  if (!entry || running.has(address)) return;
+  if (!entry || entry.frozen || running.has(address)) return;
   running.add(address);
   entry.stage = buy ? 'Purchasing' : 'Checking';
   try {
@@ -138,7 +138,7 @@ async function handle({ action, address, token, signature, rating }) {
     const token = nonce();
     const message = [
       'denpay.rbexp.com',
-      'Open a 1-hour Vibed Sandbox session to view your test card and request a $9.10 test purchase.',
+      'Open a 1-hour Vibed Sandbox session to view, freeze or unfreeze your test card and request a $9.10 test purchase.',
       'No transfer or mainnet access.',
       address,
       token,
@@ -198,13 +198,61 @@ async function handle({ action, address, token, signature, rating }) {
   }
   const row = db.accounts[address];
   if (!row) return { stage: 'Off' };
+  if (['history', 'freeze', 'unfreeze'].includes(action)) {
+    assert.ok(row.id && !running.has(address));
+    running.add(address);
+    try {
+      const path = '/cards/' + row.id;
+      const inspect = async () => {
+        const card = await vibed(path);
+        assert.equal(card.id, row.id);
+        assert.equal(card.client_ref, cardReference(owner));
+        assert.equal(typeof card.frozen, 'boolean');
+        return card;
+      };
+      let card = await inspect();
+      if (action !== 'history' && card.frozen !== (action === 'freeze')) {
+        row.freezeSeq = (row.freezeSeq || 0) + 1;
+        save();
+        await vibed(
+          path + '/' + action,
+          {},
+          cardReference(owner) + '-' + action + '-' + row.freezeSeq,
+        );
+        card = await inspect();
+        assert.equal(card.frozen, action === 'freeze');
+      }
+      row.frozen = card.frozen;
+      if (row.frozen) row.stage = 'Frozen';
+      else if (row.stage === 'Frozen') row.stage = 'Ready';
+      if (Number.isFinite(card.balance_usd)) row.balance = card.balance_usd;
+      save();
+      const transactions = (await vibed(path + '/transactions')).data
+        .slice(0, 8)
+        .map((t) => ({ type: t.type, amount: t.amount_usd, status: t.status }));
+      return {
+        transactions,
+        frozen: row.frozen,
+        balance: row.balance,
+        stage: row.stage,
+        completed: !!row.completed,
+      };
+    } finally {
+      running.delete(address);
+    }
+  }
   if (action === 'spend') {
     assert.ok(
-      row.stage === 'Ready' && !row.completed && row.balance === 10 && !running.has(address),
+      !row.frozen &&
+        row.stage === 'Ready' &&
+        !row.completed &&
+        row.balance === 10 &&
+        !running.has(address),
     );
     void run(address, true);
   }
   return {
+    frozen: !!row.frozen,
     stage: row.stage,
     balance: row.balance,
     completed: !!row.completed,

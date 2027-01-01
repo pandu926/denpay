@@ -230,3 +230,340 @@
     margin-top: 14px;
   }
 }
+.deskNav,
+.qshort,
+.cardTools,
+.strategyLoading {
+  width: min(90%, 1080px);
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.deskNav {
+  border-bottom: 1px solid #ffffff20;
+}
+.deskNav a,
+.qshort a,
+.toolMenu a,
+.strategyHeading button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #b5bcba;
+  font-size: 14px;
+  font-weight: 600;
+}
+.deskNav a {
+  padding: 18px 4px;
+  border-bottom: 2px solid transparent;
+}
+.deskNav a[aria-current] {
+  color: var(--lime);
+  border-color: var(--lime);
+}
+.deskNav a:last-child {
+  color: var(--lime);
+}
+.deskNav a:hover,
+.qshort a:hover,
+.toolMenu a:hover {
+  color: white;
+}
+.quick main.basicAccount {
+  padding-block: clamp(28px, 5vh, 60px);
+}
+.qshort,
+.cardTools {
+  padding: 20px 0 34px;
+  border-top: 1px solid #ffffff20;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.qshort span {
+  color: var(--sub);
+}
+.qshort svg,
+.cardTools a {
+  color: var(--lime);
+}
+.cardTools {
+  padding: 18px 0 0;
+  border: none;
+}
+.quick main.desk,
+.quick .strategy main {
+  display: block;
+  width: min(90%, 1080px);
+  padding: 30px 0 64px;
+  max-width: none;
+}
+.quick .desk h1,
+.quick .strategy h1 {
+  font-size: clamp(28px, 3vw, 36px);
+  margin: 0;
+  letter-spacing: -0.045em;
+}
+.quick .desk > .row {
+  margin-bottom: 20px;
+  gap: 15px;
+}
+.deskGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+.quick .desk .qtabs {
+  margin-top: 0;
+  font-size: 14px;
+}
+.quick .tradeDesk {
+  width: min(96%, 1440px);
+}
+.tradeDesk > .row {
+  font-size: 13px;
+  color: #b3b7b6;
+}
+.tradeDesk h1 {
+  color: white;
+}
+.tradeDesk .surface-panel {
+  background: #161818;
+}
+.paperOrder {
+  font-size: 13px;
+}
+.paperOrder .row {
+  margin: 14px 0;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.paperOrder span,
+.paperOrder p,
+.paperLog {
+  color: var(--sub);
+  font-size: 12px;
+}
+.paperOrder button:not(.qprimary) {
+  color: var(--lime);
+}
+.paperOrder .qinput input {
+  font-size: 22px;
+}
+.paperOrder .qprimary {
+  padding: 12px;
+  font-size: 15px;
+}
+.paperLog {
+  border-top: 1px solid #ffffff20;
+  padding: 10px 0;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.quick .strategy {
+  max-width: none;
+}
+.quick .strategy main {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 22px;
+}
+.strategyHeading,
+.strategyStats {
+  grid-column: 1/-1;
+}
+.strategyHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.strategyHeading p {
+  margin: 6px 0 0;
+}
+.strategyStats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 16px 0;
+  border-block: 1px solid #ffffff20;
+}
+.strategyStats strong {
+  margin: 3px 0;
+  font-size: 25px;
+  letter-spacing: -0.04em;
+}
+.strategyStats small,
+.quick .strategy .demoReceipt small {
+  color: #adb2b1;
+  font-size: 13px;
+}
+.strategyStats div:nth-child(2) strong,
+.strategy .profitSplit strong {
+  color: var(--lime);
+}
+.toolMenu a {
+  padding: 11px 12px;
+  border-radius: 9px;
+  gap: 10px;
+  font-size: 13px;
+}
+.toolMenu a[aria-current] {
+  background: #c3f56a16;
+  color: var(--lime);
+}
+.quick .strategy .demoGrid {
+  display: grid;
+  background: #161818;
+  gap: 24px;
+  padding: 24px;
+  align-self: start;
+  min-height: 0;
+}
+.strategy .demoGrid > div {
+  min-width: 0;
+}
+.strategy .demoGrid h2 {
+  font-size: 21px;
+}
+.strategy .demoGrid .ranges {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.strategy .qinput input {
+  font-size: 21px;
+}
+.strategy .demoReceipt {
+  padding: 18px;
+  background: #0d0f0f;
+}
+.strategy .receiptTotal strong {
+  font-size: 26px;
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
+}
+.strategy .receiptLine {
+  font-size: 13px;
+}
+.profitTrack {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 5px;
+}
+.profitLabels {
+  display: flex;
+  gap: 14px;
+  font-size: 11px;
+  padding: 12px 0;
+  flex-wrap: wrap;
+}
+.profitTrack i:first-child,
+.profitLabels span:first-child:before {
+  background: #c3f56a;
+}
+.profitTrack i:nth-child(2),
+.profitLabels span:nth-child(2):before {
+  background: #ada5ff;
+}
+.profitTrack i:last-child,
+.profitLabels span:last-child:before {
+  background: #6fcbe9;
+}
+.profitLabels span:before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+@media (max-width: 980px) {
+  .quick .strategy main {
+    display: block;
+  }
+  .toolMenu {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 15px 0;
+  }
+  .strategyHeading {
+    margin-bottom: 16px;
+  }
+}
+@media (max-width: 780px) {
+  .deskNav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 2px;
+    padding: 8px 0;
+  }
+  .deskNav a {
+    font-size: 12px;
+    gap: 5px;
+    padding: 8px 0;
+    justify-content: center;
+    flex-direction: column;
+  }
+  .deskNav a:last-child {
+    grid-column: span 2;
+    flex-direction: row;
+  }
+  .deskNav a:last-child:after {
+    content: '↗';
+  }
+  .deskGrid,
+  .quick .strategy .demoGrid {
+    grid-template-columns: 1fr;
+  }
+  .quick .tradeDesk {
+    width: 93%;
+  }
+  .quick .desk > .row {
+    font-size: 12px;
+  }
+  .quick .strategy .demoGrid {
+    padding: 16px;
+    gap: 16px;
+  }
+  .strategyStats {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .strategyStats strong {
+    font-size: 21px;
+  }
+  .toolMenu {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .toolMenu a {
+    font-size: 11px;
+    padding: 8px 2px;
+    justify-content: center;
+    text-align: center;
+  }
+  .toolMenu svg {
+    display: none;
+  }
+  .qshort {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .qshort span {
+    grid-column: 1/-1;
+  }
+  .qshort a {
+    font-size: 13px;
+  }
+  .cardTools {
+    font-size: 12px;
+    gap: 8px;
+  }
+  .cardTools b {
+    width: 100%;
+  }
+}

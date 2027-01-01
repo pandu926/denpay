@@ -117,11 +117,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route(
             "/lending",
-            axum::routing::get(|| async { axum::response::Redirect::temporary("/app") }),
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/app#lending") }),
         )
         .route(
             "/lending/",
-            axum::routing::get(|| async { axum::response::Redirect::temporary("/app") }),
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/app#lending") }),
         )
         .route_service("/app", ServeFile::new(&index_file))
         .route_service("/app/", ServeFile::new(&index_file))
@@ -143,6 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && std::env::var("DENPAY_LOCAL_FIXTURES").as_deref() == Ok("1");
     let public = || {
         Router::new()
+            .route("/api/market/{*resource}", axum::routing::get(market_data))
             .route(
                 "/api/lending/market",
                 axum::routing::get(routes::lending::market),
@@ -249,4 +250,68 @@ async fn devnet(
     Ok(axum::Json(
         response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?,
     ))
+}
+
+// Market data only. No signing, wallet, quote building or order submission.
+async fn market_data(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(resource): axum::extract::Path<String>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
+    use axum::http::StatusCode;
+    let parts: Vec<_> = resource.split('/').collect();
+    let tf = params.get("tf").map(String::as_str).unwrap_or("1h");
+    if !matches!(tf, "1m" | "5m" | "15m" | "1h" | "4h" | "1D") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let valid = |id: &str| {
+        id.len() <= 44
+            && bs58::decode(id)
+                .into_vec()
+                .is_ok_and(|bytes| bytes.len() == 32)
+    };
+    let path = match parts.as_slice() {
+        ["tokens"] => "/tokens".to_owned(),
+        ["search"] => {
+            let q = params
+                .get("q")
+                .filter(|q| (2..=64).contains(&q.len()))
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            format!("/search?q={}", urlencoding::encode(q))
+        }
+        ["tokens", mint] if valid(mint) => format!("/tokens/{mint}"),
+        ["tokens", mint, sub] if valid(mint) && matches!(*sub, "trades" | "holders") => {
+            format!("/tokens/{mint}/{sub}")
+        }
+        ["tokens", mint, "candles"] if valid(mint) => format!("/tokens/{mint}/candles?tf={tf}"),
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let result = state.terminal_intel.get_json(&path).await;
+    if matches!(parts.as_slice(),["tokens",mint,"candles"] if *mint==crate::services::solana::SOL_WRAPPED_MINT)
+        && !result
+            .as_ref()
+            .is_ok_and(|r| r["candles"].as_array().is_some_and(|c| !c.is_empty()))
+    {
+        let url = format!(
+            "https://api.binance.com/api/v3/klines?symbol=SOLUSDC&interval={}&limit=120",
+            tf.to_ascii_lowercase()
+        );
+        let rows = reqwest::Client::new()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?
+            .json::<Vec<serde_json::Value>>()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let candles=rows.iter().filter_map(|row|{
+    let number=|i:usize|row[i].as_str()?.parse::<f64>().ok();
+    Some(serde_json::json!({"t":row[0].as_u64()?/1000,"o":number(1)?,"h":number(2)?,"l":number(3)?,"c":number(4)?,"v":number(5)?}))
+   }).collect::<Vec<_>>();
+        return Ok(axum::Json(
+            serde_json::json!({"source":"Binance SOL/USDC","candles":candles}),
+        ));
+    }
+    result.map(axum::Json).map_err(|_| StatusCode::BAD_GATEWAY)
 }

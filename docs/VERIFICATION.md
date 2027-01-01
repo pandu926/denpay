@@ -29,8 +29,8 @@ These checks do not measure user adoption, live card acceptance, Telegram delive
 
 - `/readyz` reports `network=devnet`, `vibed_mode=sandbox` and `mainnet_transactions=false`. This checks the server and database. It does not verify external provider availability.
 - `/demo` is browser-only until a visitor chooses to send feedback. `/demo?step=transfer` loads reference quotes and a simulated portfolio. `/app` and `/smart-account` open the Devnet pilot.
-- The release build exposes only reference quotes and rates, demo calculations, health endpoints, static files and the pilot proxy. The legacy fixture routes require a debug build, a loopback test server and mock provider, and an explicit fixture flag.
-- Verify with `DEMO_BASE=https://denpay.rbexp.com python3 scripts/landing_browser_test.py` and the corresponding demo test. No wallet or survey submission is needed.
+- The release build exposes only read-only market data, reference quotes and rates, demo calculations, health endpoints, static files and the pilot proxy. The legacy fixture routes require a debug build, a loopback test server and mock provider, and an explicit fixture flag.
+- Verify with `DEMO_BASE=https://denpay.rbexp.com python3 scripts/landing_browser_test.py` and the corresponding demo and account tests. The account test exercises paper orders, lending and strategy controls at desktop and mobile widths. No wallet or survey submission is needed.
 
 ## Operator setup
 

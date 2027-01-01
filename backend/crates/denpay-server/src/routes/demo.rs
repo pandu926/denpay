@@ -16,9 +16,16 @@ pub struct Scenario {
     loan: u16,
     #[serde(default)]
     use_credit: bool,
+    purchase_cents: Option<u16>,
+    allocation: Option<u8>,
+    roundup: Option<bool>,
 }
 pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError> {
-    if !(500..=2000).contains(&s.floor)
+    let purchase_cents = s.purchase_cents.unwrap_or(1840);
+    let allocation_pct = s.allocation.unwrap_or(2);
+    if !(1..=10000).contains(&purchase_cents)
+        || allocation_pct > 10
+        || !(500..=2000).contains(&s.floor)
         || s.buffer > 50
         || s.split > 50
         || s.shock > 80
@@ -75,7 +82,7 @@ pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError>
        "stressed_ltv":ltv(outstanding,stressed),"warning":outstanding>=stressed*dec!(0.30),
        "eligible":eligible
     });
-    let purchase = dec!(18.40);
+    let purchase = Decimal::new(i64::from(purchase_cents), 2);
     let charged = if card >= purchase {
         purchase
     } else {
@@ -85,8 +92,8 @@ pub async fn preview(Query(s): Query<Scenario>) -> Result<Json<Value>, AppError>
         charged,
         Decimal::ZERO,
         &DcaConfig {
-            roundup_enabled: true,
-            cashback_pct: dec!(0.02),
+            roundup_enabled: s.roundup.unwrap_or(true),
+            cashback_pct: pct(allocation_pct),
             min_execution_usd: Decimal::ONE,
         },
     );
@@ -119,10 +126,34 @@ mod tests {
             loan,
             use_credit,
             shock,
+            purchase_cents: None,
+            allocation: None,
+            roundup: None,
         }))
         .await
         .unwrap()
         .0
+    }
+    #[tokio::test]
+    async fn custom_purchase_and_saving() {
+        let scenario = |purchase_cents| {
+            Query(Scenario {
+                floor: 1000,
+                buffer: 5,
+                split: 35,
+                loan: 100,
+                use_credit: false,
+                shock: 0,
+                purchase_cents: Some(purchase_cents),
+                allocation: Some(5),
+                roundup: Some(false),
+            })
+        };
+        let result = preview(scenario(910)).await.unwrap().0;
+        assert_eq!(result["charged"], "9.10");
+        assert_eq!(result["dca"]["total_added_usd"], "0.46");
+        assert!(preview(scenario(0)).await.is_err());
+        assert!(preview(scenario(10001)).await.is_err());
     }
     #[tokio::test]
     async fn separate_credit_and_profit() {

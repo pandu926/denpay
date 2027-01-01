@@ -18,8 +18,17 @@ import {
   TerminalTrade,
   VibedTerminalClient,
 } from '../lib/vibedTerminal';
-import { signBase64SolanaTx } from '../lib/wallets';
-import { apiRequest, verifyFinalized } from '../lib/api';
+import { PaperOrder } from './PaperOrder';
+import { apiRequest } from '../lib/api';
+const market = {
+  getTokens: () => apiRequest('/api/market/tokens'),
+  searchTokens: (q: string) => apiRequest('/api/market/search?q=' + encodeURIComponent(q)),
+  getToken: (mint: string) => apiRequest('/api/market/tokens/' + mint),
+  getCandles: (mint: string, tf: string) =>
+    apiRequest('/api/market/tokens/' + mint + '/candles?tf=' + tf),
+  getTrades: (mint: string) => apiRequest('/api/market/tokens/' + mint + '/trades'),
+  getHolders: (mint: string) => apiRequest('/api/market/tokens/' + mint + '/holders'),
+};
 
 interface TerminalViewProps {
   signedIn: boolean;
@@ -78,17 +87,10 @@ const MiniSparkline: React.FC<{ data?: number[]; positive: boolean }> = ({ data,
   );
 };
 
-export const TerminalView: React.FC<TerminalViewProps> = ({
-  signedIn,
-  verification,
-  sandbox,
-  client,
-  terminalConfig,
-  solanaWallet,
-  solanaProvider,
-  onRequireWallet,
-  onHarvestCreated,
-}) => {
+export const TerminalView: React.FC<Partial<TerminalViewProps>> = () => {
+  const client = market;
+  const [source, setSource] = useState('Vibed');
+  const [refresh, reload] = useState(0);
   const accent = '#c3f56a';
   const [tokens, setTokens] = useState<TerminalToken[]>([]);
   const [listTab, setListTab] = useState<ListTab>('trending');
@@ -108,24 +110,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [forensicTab, setForensicTab] = useState<'trades' | 'holders'>('trades');
 
-  const [side, setSide] = useState<'buy' | 'sell'>('buy');
-  const [usdInput, setUsdInput] = useState('100');
-  const [tokenSellInput, setTokenSellInput] = useState('');
-  const [quote, setQuote] = useState<TerminalQuoteResponse['quote'] | null>(null);
-  const [quoting, setQuoting] = useState(false);
-  const [executing, setExecuting] = useState(false);
-  const [tradeErr, setTradeErr] = useState<string | null>(null);
-  const [txSignature, setTxSignature] = useState<string | null>(null);
-
-  useEffect(() => {
-    setHarvestEnabled(false);
-    setHarvestResult(null);
-    setTokenSellInput('');
-  }, [selectedMint]);
-  const [harvestEnabled, setHarvestEnabled] = useState(false);
-  const [harvestPct, setHarvestPct] = useState(35);
-  const [harvesting, setHarvesting] = useState(false);
-  const [harvestResult, setHarvestResult] = useState<any>(null);
   const [probes, setProbes] = useState<{ usd: number; tokensOut: number; route: string }[]>([]);
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -139,7 +123,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       .then((res) => {
         if (!alive) return;
         // Keep tokens with valid live price first so the list never renders broken "—" prices
-        const valid = (res.tokens || []).filter((t) => typeof t.price === 'number' && t.price > 0);
+        const valid = (res.tokens || []).filter(
+          (t: TerminalToken) => typeof t.price === 'number' && t.price > 0,
+        );
         const list = valid.length > 0 ? valid : res.tokens || [];
         setTokens(list);
       })
@@ -148,7 +134,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [client]);
+  }, [client, refresh]);
 
   useEffect(() => {
     if (!client) return;
@@ -170,9 +156,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     if (!client || !selectedMint) return;
     let alive = true;
     setLoadingDetail(true);
-    setQuote(null);
-    setTxSignature(null);
-    setTradeErr(null);
+
     setProbes([]);
 
     setCandles([]);
@@ -183,7 +167,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       client.getToken(selectedMint).catch(() => null),
       client
         .getCandles(selectedMint, tf)
-        .then((r) => r.candles || [])
+        .then((r) => {
+          if (alive) setSource(r.source || 'Vibed');
+          return r.candles || [];
+        })
         .catch(() => []),
       client.getTrades(selectedMint).catch(() => ({ trades: [] })),
       client.getHolders(selectedMint).catch(() => ({ holders: [] })),
@@ -201,7 +188,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [client, selectedMint, tf]);
+  }, [client, selectedMint, tf, refresh]);
 
   useEffect(() => {
     const el = chartContainerRef.current;
@@ -247,7 +234,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       })
       .sort((a, b) => a.t - b.t)
       .map((c) => ({
-        time: c.t as any,
+        time: (c.t > 1e12 ? Math.floor(c.t / 1000) : c.t) as any,
         open: c.o,
         high: c.h,
         low: c.l,
@@ -289,160 +276,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     [holders],
   );
 
-  const quoteVersion = useRef(0);
-  const fetchQuote = async () => {
-    const version = ++quoteVersion.current;
-    if (!client || !selectedMint) return;
-    setTradeErr(null);
-    setQuoting(true);
-    try {
-      const w = solanaWallet || 'So11111111111111111111111111111111111111112';
-      const res =
-        side === 'buy'
-          ? await client.quoteBuy(w, selectedMint, parseFloat(usdInput))
-          : await client.quoteSell(
-              w,
-              selectedMint,
-              BigInt(
-                Math.floor(parseFloat(tokenSellInput) * Math.pow(10, tokenDetail?.decimals ?? 6)),
-              ).toString(),
-            );
-      if (quoteVersion.current === version) setQuote(res.quote);
-    } catch (e: any) {
-      setTradeErr(e.message || 'Quote failed');
-      setQuote(null);
-    } finally {
-      setQuoting(false);
-    }
-  };
-
-  const runLiquidityProbe = async () => {
-    if (!client || !selectedMint) return;
-    const dec = tokenDetail?.decimals ?? 6;
-    const wallet = solanaWallet || 'So11111111111111111111111111111111111111112';
-    const results = await Promise.all(
-      [10, 100, 1000].map(async (usd) => {
-        try {
-          const r = await client.quoteBuy(wallet, selectedMint, usd);
-          return {
-            usd,
-            tokensOut: Number(r.quote.amountOut) / Math.pow(10, dec),
-            route: (r.quote.route || ['Solana DEX']).join(' → '),
-          };
-        } catch {
-          return { usd, tokensOut: 0, route: 'Insufficient depth' };
-        }
-      }),
+  const runLiquidityProbe = () =>
+    setProbes(
+      [10, 100, 1000].map((usd) => ({
+        usd,
+        tokensOut: tokenDetail?.price ? (usd * 0.993) / tokenDetail.price : 0,
+        route: 'Paper estimate',
+      })),
     );
-    setProbes(results);
-  };
-
-  const executeSwap = async () => {
-    setFill(null);
-    setHarvestResult(null);
-    if (!client || !selectedMint) return;
-    if (!solanaWallet || !solanaProvider) {
-      onRequireWallet();
-      return;
-    }
-    setTradeErr(null);
-    setTxSignature(null);
-    setExecuting(true);
-    try {
-      const dec = tokenDetail?.decimals ?? 6;
-      const body =
-        side === 'buy'
-          ? {
-              wallet: solanaWallet,
-              mint: selectedMint,
-              side: 'buy' as const,
-              usd: parseFloat(usdInput),
-            }
-          : {
-              wallet: solanaWallet,
-              mint: selectedMint,
-              side: 'sell' as const,
-              amount: BigInt(Math.floor(parseFloat(tokenSellInput) * Math.pow(10, dec))).toString(),
-            };
-      const built = await client.buildTrade(body);
-      const signedB64 = await signBase64SolanaTx(solanaProvider, built.transaction);
-      const submitted = await client.submitTrade({
-        wallet: solanaWallet,
-        mint: selectedMint,
-        signed_transaction: signedB64,
-        fingerprint: built.fingerprint,
-      });
-      setTxSignature(submitted.signature);
-      if (signedIn && verification) {
-        const pending = {
-          signature: submitted.signature,
-          mint: selectedMint,
-          split: side === 'sell' && harvestEnabled ? harvestPct : 0,
-        };
-        sessionStorage.setItem(storageKey, JSON.stringify(pending));
-        setPending(pending);
-        await verifyTrade(pending);
-      }
-    } catch (e: any) {
-      setTradeErr(e?.message || 'Transaction failed');
-    } finally {
-      setExecuting(false);
-    }
-  };
-
-  const storageKey = 'denpay-fill-' + solanaWallet;
-  const [pending, setPending] = useState<any>(() =>
-    JSON.parse(sessionStorage.getItem(storageKey) || 'null'),
-  );
-  const [fill, setFill] = useState<any>();
-  const verifyTrade = async (item: any) => {
-    setHarvesting(true);
-    setTradeErr(null);
-    setHarvestResult(null);
-    try {
-      const data = await verifyFinalized('/api/vault/swaps', {
-        mint: item.mint,
-        signature: item.signature,
-      });
-      setFill(data);
-      if (item.split && Number(data.eligible) > 0) {
-        const res = await apiRequest('/api/vault/harvest', {
-          method: 'POST',
-          body: JSON.stringify({
-            signature: item.signature,
-            split_to_card_pct: String(item.split / 100),
-          }),
-        });
-        setHarvestResult(res);
-        onHarvestCreated(res.payment);
-      }
-      sessionStorage.removeItem(storageKey);
-      setPending(null);
-    } catch (e: any) {
-      setTradeErr(e.message);
-    } finally {
-      setHarvesting(false);
-    }
-  };
-  useEffect(() => {
-    quoteVersion.current++;
-    setQuote(null);
-    setTradeErr(null);
-  }, [selectedMint, side, usdInput, tokenSellInput, solanaWallet]);
-  const validInput = !!tokenDetail && Number(side === 'buy' ? usdInput : tokenSellInput) > 0;
-  const decimals = tokenDetail?.decimals ?? 6;
-  const formattedOut = quote
-    ? side === 'buy'
-      ? `${(Number(quote.amountOut) / Math.pow(10, decimals)).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${tokenDetail?.symbol || ''}`
-      : `$${(Number(quote.amountOut) / 1_000_000).toFixed(2)} USDC`
-    : null;
-  const feeOut =
-    quote?.feeOut != null
-      ? (Number(quote.feeOut) / 10 ** (side === 'buy' ? decimals : 6)).toLocaleString('en-US', {
-          maximumSignificantDigits: 5,
-        })
-      : null;
-
   return (
     <div className="space-y-4">
       {error && (
@@ -482,16 +323,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                   <span className="text-xs font-medium text-[#8e929b]">
                     {tokenDetail?.symbol || '—'} / USDC
                   </span>
-                  {terminalConfig?.hosted_url && (
-                    <a
-                      href={terminalConfig.hosted_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] text-[#737882] hover:text-white"
-                    >
-                      Vibed <ExternalLink className="size-3" />
-                    </a>
-                  )}
+                  <button className="textlink" onClick={() => reload((v) => v + 1)}>
+                    Refresh
+                  </button>
                 </div>
                 <div className="mt-1 flex items-baseline gap-2.5 font-mono">
                   <span className="text-2xl font-semibold text-white">
@@ -570,9 +404,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 {tokenDetail?.mintRevoked ? 'Mint revoked' : 'Token'} · Top 10 holders{' '}
                 <b className="text-white">{holders.length ? top10Pct.toFixed(1) + '%' : '—'}</b>
               </div>
-              <span className="font-mono text-[10px] text-[#737882]">
-                {terminalConfig?.fee_percent != null ? `Fee ${terminalConfig.fee_percent}%` : ''}
-              </span>
+              <span className="font-mono text-[10px] text-[#737882]">Chart · {source}</span>
             </div>
 
             {probes.length > 0 && (
@@ -655,242 +487,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
         {/* SWAP & AUTO-HARVEST PANEL (Order 2 on mobile, Col 3 on desktop) */}
         <div className="surface-panel min-w-0 rounded-xl p-4 sm:p-5 xl:order-3 xl:col-span-3">
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#050507] p-1">
-              <button
-                onClick={() => {
-                  setSide('buy');
-                  setQuote(null);
-                }}
-                className={`rounded-md py-1.5 text-xs font-semibold ${
-                  side === 'buy' ? 'bg-white/12 text-white' : 'text-[#737882]'
-                }`}
-              >
-                Buy
-              </button>
-              <button
-                onClick={() => {
-                  setSide('sell');
-                  setQuote(null);
-                }}
-                className={`rounded-md py-1.5 text-xs font-semibold ${
-                  side === 'sell' ? 'bg-rose-500/20 text-rose-300' : 'text-[#737882]'
-                }`}
-              >
-                Sell
-              </button>
-            </div>
-
-            <div className="rounded-lg border border-white/[0.08] bg-[#050507] p-3.5">
-              <div className="flex items-center justify-between text-[11px] text-[#737882]">
-                <span>You pay</span>
-                <span className="font-mono">{side === 'buy' ? 'USDC' : tokenDetail?.symbol}</span>
-              </div>
-              {side === 'buy' ? (
-                <>
-                  <input
-                    type="number"
-                    aria-label="USDC amount"
-                    value={usdInput}
-                    onChange={(e) => setUsdInput(e.target.value)}
-                    className="mt-1.5 w-full min-w-0 bg-transparent font-mono text-2xl font-semibold text-white focus:outline-none"
-                  />
-                  <div className="mt-2 flex gap-1.5">
-                    {[10, 25, 100, 500].map((v) => (
-                      <button
-                        key={v}
-                        onClick={() => setUsdInput(String(v))}
-                        className="rounded border border-white/[0.08] px-2 py-0.5 font-mono text-[10px] text-[#8e929b] hover:text-white"
-                      >
-                        ${v}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <input
-                  type="number"
-                  placeholder="0"
-                  aria-label="Token amount"
-                  value={tokenSellInput}
-                  onChange={(e) => setTokenSellInput(e.target.value)}
-                  className="mt-1.5 w-full min-w-0 bg-transparent font-mono text-2xl font-semibold text-white focus:outline-none"
-                />
-              )}
-            </div>
-
-            <div className="rounded-lg border border-white/[0.08] bg-[#050507] p-3.5">
-              <div className="flex items-center justify-between text-[11px] text-[#737882]">
-                <span>Estimated output</span>
-                <span className="font-mono">{side === 'buy' ? tokenDetail?.symbol : 'USDC'}</span>
-              </div>
-              <div className="mt-1.5 font-mono text-base font-semibold text-white">
-                {formattedOut || '—'}
-              </div>
-              {feeOut && (
-                <div className="mt-1 font-mono text-[10px] text-[#5c606a]">
-                  Fee {feeOut} {side === 'buy' ? tokenDetail?.symbol : 'USDC'} ·{' '}
-                  {(quote?.route || ['Solana DEX']).join(' → ')}
-                </div>
-              )}
-            </div>
-
-            {signedIn && verification && side === 'sell' && (
-              <div className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-white">
-                    {sandbox ? 'Test payment' : 'Request a top-up'} · {harvestPct}% of eligible
-                    profit
-                  </span>
-                  <input
-                    type="checkbox"
-                    aria-label="Create card payment after sale"
-                    checked={harvestEnabled}
-                    onChange={(e) => setHarvestEnabled(e.target.checked)}
-                    className="size-4 accent-emerald-400"
-                  />
-                </div>
-                <input
-                  type="range"
-                  aria-label="Sale allocation percentage"
-                  min={10}
-                  max={50}
-                  step={5}
-                  value={harvestPct}
-                  onChange={(e) => setHarvestPct(Number(e.target.value))}
-                  className="mt-2.5 w-full accent-emerald-400"
-                />
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <button
-                onClick={fetchQuote}
-                disabled={quoting || !validInput}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] py-2 text-xs font-medium text-white hover:bg-white/[0.04] disabled:opacity-40"
-              >
-                <ArrowDownUp className="size-3.5" />
-                {quoting ? 'Quoting...' : 'Get quote'}
-              </button>
-              <div className="text-xs text-[#8e929b]">Solana mainnet · Swaps use real funds</div>
-              <button
-                onClick={executeSwap}
-                disabled={
-                  !!pending ||
-                  harvesting ||
-                  executing ||
-                  (!!solanaWallet && (!validInput || !quote))
-                }
-                className="w-full rounded-lg py-2.5 text-xs font-semibold text-[#050507] transition hover:opacity-90 disabled:opacity-40"
-                style={{ backgroundColor: side === 'buy' ? accent : '#fb7185' }}
-              >
-                {executing
-                  ? 'Signing...'
-                  : solanaWallet
-                    ? 'Review swap · mainnet'
-                    : 'Connect wallet'}
-              </button>
-              {!verification && (
-                <p className="text-xs text-gray-400">
-                  Trade verification is unavailable. Swaps here won’t count toward card payments.
-                </p>
-              )}
-              {verification && !signedIn && (
-                <p className="text-xs text-gray-400">
-                  Sign in with Solana before trading to record purchase costs and use profit for
-                  card payments.
-                </p>
-              )}
-              {signedIn && pending && (
-                <div className="space-y-2 text-xs">
-                  <button
-                    className="btn"
-                    disabled={harvesting}
-                    onClick={() => verifyTrade(pending)}
-                  >
-                    {harvesting ? 'Checking finality…' : 'Retry verification'}
-                  </button>
-                  <a
-                    href={'https://solscan.io/tx/' + pending.signature}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Submitted swap ↗
-                  </a>
-                  {!harvesting && (
-                    <button
-                      className="block underline"
-                      onClick={() => {
-                        sessionStorage.removeItem(storageKey);
-                        setPending(null);
-                      }}
-                    >
-                      Dismiss pending check
-                    </button>
-                  )}
-                </div>
-              )}
-              {fill && (
-                <div className="text-sm space-y-2">
-                  Verified cost · ${Number(fill.basis).toFixed(2)}
-                  {Number(fill.usdc) > 0 && (
-                    <p>Realized · ${Number(fill.realized).toFixed(2)} USDC</p>
-                  )}
-                  <p className="text-xs text-gray-400">
-                    {Number(fill.eligible) > 0 && !harvestResult && (
-                      <a className="textlink" href="#lending">
-                        Review debt repayment and card split ↗
-                      </a>
-                    )}
-                    Recorded swaps only. Network fees in SOL are excluded.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {tradeErr && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
-                {tradeErr}
-              </div>
-            )}
-            {txSignature && (
-              <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200">
-                <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="size-3.5" /> Submitted
-                </span>
-                <a
-                  href={`https://solscan.io/tx/${txSignature}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline"
-                >
-                  Solscan ↗
-                </a>
-              </div>
-            )}
-            {harvestResult?.payment && (
-              <div className="rounded-lg border border-white/[0.1] bg-[#050507] p-3 font-mono text-[11px] text-[#c4c9d2]">
-                Payment request <b className="text-white">{harvestResult.payment.id}</b> · Pay{' '}
-                {harvestResult.payment.pay_amount} USDC
-                {sandbox ? (
-                  <a href="/app#vault" className="textlink">
-                    View test payments
-                  </a>
-                ) : (
-                  harvestResult.payment.checkout_url && (
-                    <a
-                      href={harvestResult.payment.checkout_url}
-                      className="textlink"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Review checkout
-                    </a>
-                  )
-                )}
-              </div>
-            )}
-          </div>
+          <PaperOrder key={selectedMint} token={tokenDetail} />
         </div>
 
         {/* TOKEN LIST (Order 3 on mobile, Col 1 on desktop) */}

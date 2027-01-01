@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, ArrowLeft, Check, RotateCcw, ArrowUpRight, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Brand } from './Navbar';
+import { ToolLinks } from './StrategyNav';
 import { VirtualCard } from './VirtualCard';
 
 const money = (n: unknown) =>
@@ -49,6 +50,9 @@ const initial = {
   loan: 100,
   use_credit: false,
   days: 90,
+  purchase_cents: 1840,
+  allocation: 2,
+  roundup: true,
 };
 type Market = { SOL: { supply: string }; USDC: { borrow: string }; checked: string };
 const percent = (value: unknown) => (Number(value) * 100).toFixed(2) + '%';
@@ -58,8 +62,9 @@ const total = (label: string, value: string) => (
     <strong>{value}</strong>
   </div>
 );
-export function Demo() {
-  const [step, setStep] = useState(() =>
+export function Demo({ tool }: { tool?: number } = {}) {
+  const advanced = tool !== undefined;
+  const [demoStep, setStep] = useState(() =>
     Math.max(
       0,
       steps.findIndex(
@@ -67,6 +72,7 @@ export function Demo() {
       ),
     ),
   );
+  const step = tool ?? demoStep;
   function go(next: number) {
     setStep(next);
     requestAnimationFrame(() => {
@@ -101,6 +107,7 @@ export function Demo() {
   }, [rateTry]);
   const project = (balance: number, apy: string) =>
     balance * ((1 + Number(apy)) ** (params.days / 365) - 1);
+  const [quoteAmount, setQuoteAmount] = useState('50');
   const [chain, choose] = useState(8453);
   const [routes, setRoutes] = useState<any[] | null>(null);
   const [result, setResult] = useState<any>();
@@ -109,20 +116,30 @@ export function Demo() {
   useEffect(() => {
     let active = true;
     setRoutes(null);
-    apiRequest('/api/bridge/quote', {
-      method: 'POST',
-      body: JSON.stringify({ amount_usd: 50, source_chain_id: chain }),
-    })
-      .then((r) => {
-        if (active) setRoutes(r.routes.filter((q: any) => q.is_live_quote));
-      })
-      .catch(() => {
-        if (active) setRoutes([]);
-      });
+    if (advanced && step !== 0) return;
+    if (!/^\d+(\.\d{1,2})?$/.test(quoteAmount) || +quoteAmount < 5 || +quoteAmount > 100000) {
+      setRoutes([]);
+      return;
+    }
+    const wait = setTimeout(
+      () =>
+        apiRequest('/api/bridge/quote', {
+          method: 'POST',
+          body: JSON.stringify({ amount_usd: Number(quoteAmount), source_chain_id: chain }),
+        })
+          .then((r) => {
+            if (active) setRoutes(r.routes.filter((q: any) => q.is_live_quote));
+          })
+          .catch(() => {
+            if (active) setRoutes([]);
+          }),
+      250,
+    );
     return () => {
       active = false;
+      clearTimeout(wait);
     };
-  }, [chain, retry]);
+  }, [chain, retry, quoteAmount, advanced && step === 0]);
   const query = new URLSearchParams(
     Object.entries(params)
       .filter(([k]) => k !== 'days')
@@ -154,8 +171,17 @@ export function Demo() {
     if (patch.days === undefined) setResult(null);
     change((prev) => ({ ...prev, ...patch }));
   }
+  const purchase = money(params.purchase_cents / 100);
+  const reset = () => {
+    setQuoteAmount('50');
+    change(initial);
+    setResult(null);
+    retryRates((n) => n + 1);
+    choose(8453);
+    reload(retry + 1);
+  };
   const range = (
-    key: Exclude<keyof typeof initial, 'use_credit'>,
+    key: Exclude<keyof typeof initial, 'use_credit' | 'roundup'>,
     label: string,
     min: number,
     max: number,
@@ -165,11 +191,13 @@ export function Demo() {
       <span className="row">
         {label}
         <b>
-          {key === 'floor' || key === 'loan'
-            ? money(params[key])
-            : key === 'days'
-              ? params.days + ' days'
-              : params[key] + '%'}
+          {key === 'purchase_cents'
+            ? purchase
+            : key === 'floor' || key === 'loan'
+              ? money(params[key])
+              : key === 'days'
+                ? params.days + ' days'
+                : params[key] + '%'}
         </b>
       </span>
       <input
@@ -197,47 +225,96 @@ export function Demo() {
     'Review the numbers',
   ][step];
   return (
-    <div className="proof">
-      <ProofHeader />
+    <div className={advanced ? 'proof strategy' : 'proof'}>
+      {!advanced && <ProofHeader />}
       <main>
-        <div className="proofIntro">
-          <small>Interactive demo · About one minute</small>
-          <h1>How much profit goes on your card?</h1>
-          <p>
-            Split a $100 profit between a virtual card, loan repayment and your wallet. Try a coffee
-            purchase and see how a market drop affects spending. Simulated transactions · No wallet
-            needed.
-          </p>
-        </div>
-        <div className="stepNav">
-          {steps.map((s, i) => (
-            <button key={s} onClick={() => go(i)} aria-current={step === i ? 'step' : undefined}>
-              <span>{i + 1}</span>
-              {s}
-            </button>
-          ))}
-        </div>
+        {advanced ? (
+          <>
+            <div className="strategyHeading">
+              <div>
+                <h1>Strategy simulator</h1>
+                <p>
+                  Example portfolio · Changes stay here and never affect your wallet or test card.
+                </p>
+              </div>
+              <button onClick={reset}>
+                <RotateCcw size={15} /> Reset
+              </button>
+            </div>
+            <div className="strategyStats">
+              {total('Starting equity', '$1,220.00')}
+              {total('Spending limit', r ? money(r.shield.safe_spend_ceiling_usd) : '—')}
+              {total('Card after purchase', r ? money(r.remaining) : '—')}
+              {total('Debt after repayment', d ? money(d.outstanding) : '—')}
+            </div>
+            <ToolLinks selected={step} />
+          </>
+        ) : (
+          <>
+            <div className="proofIntro">
+              <small>Interactive demo · About one minute</small>
+              <h1>How much profit goes on your card?</h1>
+              <p>
+                Split a $100 profit between a virtual card, loan repayment and your wallet. Try a
+                coffee purchase and see how a market drop affects spending. Simulated transactions ·
+                No wallet needed.
+              </p>
+            </div>
+            <div className="stepNav">
+              {steps.map((s, i) => (
+                <button
+                  key={s}
+                  onClick={() => go(i)}
+                  aria-current={step === i ? 'step' : undefined}
+                >
+                  <span>{i + 1}</span>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         <section className="panel demoGrid">
           <div>
-            <h2>{title}</h2>
+            <h2>{advanced && step === 5 ? 'Test a card payment' : title}</h2>
             {step === 0 && (
               <>
-                <p>
-                  Get a quote for 50 USDC to Solana. The next step uses a separate example
-                  portfolio.
-                </p>
+                <p>Compare routes to Solana USDC. Quotes are read-only and do not move funds.</p>
+                {advanced && (
+                  <label className="qinput">
+                    <input
+                      aria-label="Transfer amount"
+                      inputMode="decimal"
+                      value={quoteAmount}
+                      onChange={(e) => setQuoteAmount(e.target.value)}
+                    />
+                    USDC
+                  </label>
+                )}
                 <div className="ranges">
                   {[
                     [8453, 'Base'],
                     [42161, 'Arbitrum'],
                     [1, 'Ethereum'],
+                    ...(advanced
+                      ? [
+                          [10, 'Optimism'],
+                          [137, 'Polygon'],
+                          [56, 'BNB Chain'],
+                        ]
+                      : []),
                   ].map(([id, name]) => (
                     <button key={id} onClick={() => choose(Number(id))} aria-pressed={chain === id}>
                       {name}
                     </button>
                   ))}
                 </div>
-                {!routes ? (
+                {advanced &&
+                (!/^\d+(\.\d{1,2})?$/.test(quoteAmount) ||
+                  +quoteAmount < 5 ||
+                  +quoteAmount > 100000) ? (
+                  <p>Enter 5 to 100,000 USDC.</p>
+                ) : !routes ? (
                   <p>Fetching quotes…</p>
                 ) : !routes.length ? (
                   <button className="btn" onClick={() => reload(retry + 1)}>
@@ -323,19 +400,18 @@ export function Demo() {
                     <Line name="Kept in wallet from profit" value={money(d.retained)} />
                   </>
                 )}
-                <p>
-                  Fees and projected interest are excluded. In the app each payment needs approval.
-                </p>
+                <p>This simulation excludes fees and projected interest.</p>
               </>
             )}
+            {advanced && step === 5 && range('purchase_cents', 'Purchase amount', 10, 10000, 10)}
             {step === 5 && r && (
               <>
-                <p>Try a purchase with the simulated virtual card.</p>
+                {!advanced && <p>Try a purchase with the simulated virtual card.</p>}
                 <Line name="From profit" value={money(d.profit_card)} />
                 <Line name="From borrowed USDC" value={money(d.credit_card)} />
                 <Line name="Card before purchase" value={money(r.loaded)} />
                 <Line
-                  name="Purchase · $18.40"
+                  name={'Purchase · ' + purchase}
                   value={Number(r.charged) > 0 ? 'Approved' : 'Declined'}
                 />
                 {Number(r.charged) === 0 && (
@@ -346,15 +422,31 @@ export function Demo() {
                 )}
               </>
             )}
+            {advanced && step === 6 && (
+              <>
+                {range('purchase_cents', 'Purchase amount', 10, 10000, 10)}
+                {range('allocation', 'Extra allocation', 0, 10, 1)}
+                <label className="demoToggle">
+                  <input
+                    type="checkbox"
+                    checked={params.roundup}
+                    onChange={(e) => update({ roundup: e.target.checked })}
+                  />
+                  Round up to the next dollar
+                </label>
+              </>
+            )}
             {step === 6 && r && (
               <>
                 <p>
                   {Number(r.charged) > 0
-                    ? 'Round $18.40 up to $19 and add 2% of the purchase to a future SOL buy.'
+                    ? advanced
+                      ? 'Set aside a portion of your purchase for a future SOL buy.'
+                      : 'Round $18.40 up to $19 and add 2% of the purchase to a future SOL buy.'
                     : 'The purchase was declined. Nothing enters the queue.'}
                 </p>
                 <Line name="Round-up" value={money(r.dca.roundup_usd)} />
-                <Line name="2% allocation" value={money(r.dca.cashback_usd)} />
+                <Line name={params.allocation + '% allocation'} value={money(r.dca.cashback_usd)} />
                 <Line name="Queued for SOL" value={money(r.dca.total_added_usd)} />
                 <p>
                   {money(Math.max(0, 1 - r.dca.total_added_usd))} to the $1 minimum. Buying requires
@@ -415,7 +507,25 @@ export function Demo() {
             )}
           </div>
           <div className="demoReceipt" aria-live="polite">
-            {!r ? (
+            {advanced && step === 0 ? (
+              <>
+                {total(
+                  'Best quoted output',
+                  routes?.length
+                    ? Math.max(...routes.map((r) => Number(r.expected_usdc_out))).toFixed(2) +
+                        ' USDC'
+                    : '—',
+                )}
+                <Line name="Destination" value="Solana" />
+                <Line name="Routes available" value={String(routes?.length ?? 0)} />
+                <p>
+                  These are reference prices. The Devnet pilot accepts Circle test USDC on Solana.
+                </p>
+                <a className="textlink" href="#deposit">
+                  Open Devnet deposit ↗
+                </a>
+              </>
+            ) : !r ? (
               <small>{error ? 'Calculation unavailable' : 'Calculating…'}</small>
             ) : step <= 1 ? (
               <>
@@ -480,7 +590,22 @@ export function Demo() {
               </>
             ) : step === 4 ? (
               <>
-                {total('Debt after repayment', money(d.outstanding))}
+                {advanced && (
+                  <div className="profitSplit">
+                    {total('Profit to card', money(d.profit_card))}
+                    <div className="profitTrack" aria-hidden="true">
+                      {[d.profit_card, d.repaid, d.retained].map((n, i) => (
+                        <i key={i} style={{ width: Number(n) + '%' }} />
+                      ))}
+                    </div>
+                    <div className="profitLabels">
+                      <span>Card</span>
+                      <span>Repayment</span>
+                      <span>Wallet</span>
+                    </div>
+                  </div>
+                )}
+                {!advanced && total('Debt after repayment', money(d.outstanding))}
                 <Line name="Loan principal" value={money(d.borrowed)} />
                 <Line name="Repaid from profit" value={money(d.repaid)} />
                 <Line name="Profit sent to card" value={money(d.profit_card)} />
@@ -516,44 +641,42 @@ export function Demo() {
             )}
           </div>
         </section>
-        <div className="row demoFoot">
-          <button className="btn" disabled={!step} onClick={() => go(step - 1)}>
-            <ArrowLeft size={16} />
-            Back
-          </button>
-          {step < steps.length - 1 ? (
-            <button className="btn primary" disabled={!r || error} onClick={() => go(step + 1)}>
-              {
-                [
-                  'Set reserve',
-                  'Supply SOL',
-                  'Explore borrowing',
-                  'Review profit',
-                  'Try $18.40 purchase',
-                  'See round-up',
-                  'Test market drop',
-                  'View summary',
-                ][step]
-              }
-              <ArrowRight size={16} />
+        {!advanced && (
+          <div className="row demoFoot">
+            <button className="btn" disabled={!step} onClick={() => go(step - 1)}>
+              <ArrowLeft size={16} />
+              Back
             </button>
-          ) : (
-            <button
-              className="btn"
-              onClick={() => {
-                go(0);
-                change(initial);
-                setResult(null);
-                retryRates((n) => n + 1);
-                choose(8453);
-                reload(retry + 1);
-              }}
-            >
-              <RotateCcw size={16} />
-              Start over
-            </button>
-          )}
-        </div>
+            {step < steps.length - 1 ? (
+              <button className="btn primary" disabled={!r || error} onClick={() => go(step + 1)}>
+                {
+                  [
+                    'Set reserve',
+                    'Supply SOL',
+                    'Explore borrowing',
+                    'Review profit',
+                    'Try $18.40 purchase',
+                    'See round-up',
+                    'Test market drop',
+                    'View summary',
+                  ][step]
+                }
+                <ArrowRight size={16} />
+              </button>
+            ) : (
+              <button
+                className="btn"
+                onClick={() => {
+                  go(0);
+                  reset();
+                }}
+              >
+                <RotateCcw size={16} />
+                Start over
+              </button>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

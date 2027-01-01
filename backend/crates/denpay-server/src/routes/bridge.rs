@@ -40,14 +40,14 @@ async fn list_chains() -> Json<Value> {
 }
 
 #[derive(Deserialize)]
-struct QuoteReq {
+pub(crate) struct QuoteReq {
     source_chain_id: u64,
     amount_usd: f64,
     source_address: Option<String>,
     destination_solana_address: Option<String>,
 }
 
-async fn get_bridge_quote(
+pub(crate) async fn get_bridge_quote(
     State(state): State<AppState>,
     Json(req): Json<QuoteReq>,
 ) -> Result<Json<Value>, AppError> {
@@ -91,7 +91,7 @@ async fn get_bridge_quote(
     );
 
     Ok(Json(json!({
-        "routes": routes,
+        "routes": routes.into_iter().map(|r| r.scored).collect::<Vec<_>>(),
         "live_solver_count": live_count
     })))
 }

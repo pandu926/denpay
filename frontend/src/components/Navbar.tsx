@@ -85,9 +85,9 @@ export function Navbar({
   return (
     <>
       <aside className="rail">
-        <button className="wordmark" onClick={() => onSelectTab('overview')}>
+        <a className="wordmark" href="/" aria-label="DenPay home">
           <Brand />
-        </button>
+        </a>
         <nav aria-label="Main">
           {tabs.map(([key, label, Icon]) => (
             <button
@@ -109,9 +109,9 @@ export function Navbar({
       </aside>
       <header className="bar">
         <h1>{tabs.find(([id]) => id === activeTab)?.[1]}</h1>
-        <button className="mobilebrand" onClick={() => onSelectTab('overview')}>
+        <a className="mobilebrand" href="/" aria-label="DenPay home">
           <Brand />
-        </button>
+        </a>
         <div className="flex items-center gap-4">
           <span className="mode">
             {!mode ? 'Connecting' : mode === 'sandbox' ? 'Card sandbox' : 'Live cards'}

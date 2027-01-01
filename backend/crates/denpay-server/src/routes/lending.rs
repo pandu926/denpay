@@ -125,7 +125,7 @@ async fn rates() -> Result<Value> {
     *cache = Some((std::time::Instant::now(), data.clone()));
     Ok(data)
 }
-async fn market() -> Result<Json<Value>> {
+pub(crate) async fn market() -> Result<Json<Value>> {
     Ok(Json(rates().await?))
 }
 #[derive(Default, serde::Serialize)]

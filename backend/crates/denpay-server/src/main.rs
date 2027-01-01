@@ -49,21 +49,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "starting_denpay_server"
     );
 
+    let live = cfg.is_live_mode();
+    if cfg.vibed_mode != "sandbox"
+        || live
+        || cfg.active_vibed_key().expose().starts_with("vbd_live_")
+    {
+        return Err("This build requires Vibed Sandbox".into());
+    }
     let db = PgPoolOptions::new()
         .max_connections(20)
         .connect(cfg.database_url.expose())
         .await?;
 
     sqlx::migrate!("../../migrations").run(&db).await?;
-    let live = cfg.is_live_mode();
-    if !matches!(cfg.vibed_mode.as_str(), "live" | "sandbox")
-        || (live
-            && (cfg.vibed_webhook_secret.expose().is_empty()
-                || !cfg.active_vibed_key().expose().starts_with("vbd_live_")))
-        || (!live && cfg.active_vibed_key().expose().starts_with("vbd_live_"))
-    {
-        return Err("Invalid mode or credentials".into());
-    }
     let incompatible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM virtual_cards WHERE livemode!=$1 UNION ALL SELECT FROM payment_orders WHERE livemode!=$1 UNION ALL SELECT FROM users WHERE is_demo AND $1)").bind(live).fetch_one(&db).await?;
     if incompatible {
         return Err("Use separate databases for live and sandbox".into());
@@ -99,18 +97,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limiter = Arc::new(SlidingWindowLimiter::new());
     let (telemetry_tx, _) = broadcast::channel(256);
 
-    // Ensure Telegram webhook is registered when running in production with public HTTPS URL
-    if cfg.app_url.starts_with("https://") && telegram.is_configured() {
-        let tg = telegram.clone();
-        let url = format!("{}/webhooks/telegram", cfg.app_url.trim_end_matches('/'));
-        let sec = cfg.telegram_webhook_secret.expose().to_string();
-        tokio::spawn(async move {
-            if let Err(e) = tg.set_webhook(&url, &sec).await {
-                tracing::warn!(error = %e, "telegram_set_webhook_failed");
-            }
-        });
-    }
-
     let state = AppState {
         config: cfg.clone(),
         db,
@@ -124,8 +110,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         card_issuance_paused: Arc::new(AtomicBool::new(cfg.card_issuance_paused)),
     };
 
-    workers::spawn_background_workers(state.clone());
-
     let dist_dir = PathBuf::from(&cfg.frontend_dist_dir);
     let index_file = dist_dir.join("index.html");
     let spa_service = ServeDir::new(&dist_dir).not_found_service(ServeFile::new(&index_file));
@@ -133,24 +117,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route(
             "/lending",
-            axum::routing::get(|| async { axum::response::Redirect::temporary("/#lending") }),
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/app") }),
         )
         .route(
             "/lending/",
-            axum::routing::get(|| async { axum::response::Redirect::temporary("/#lending") }),
+            axum::routing::get(|| async { axum::response::Redirect::temporary("/app") }),
         )
+        .route_service("/app", ServeFile::new(&index_file))
+        .route_service("/app/", ServeFile::new(&index_file))
+        .route_service("/smart-account", ServeFile::new(&index_file))
+        .route_service("/smart-account/", ServeFile::new(&index_file))
         .route_service("/demo", ServeFile::new(&index_file))
         .route_service("/demo/", ServeFile::new(&index_file))
         .route_service("/benchmarks", ServeFile::new(&index_file))
         .route_service("/benchmarks/", ServeFile::new(&index_file))
         .route("/api/demo", axum::routing::get(routes::demo::preview))
-        .merge(routes::telemetry::router())
-        .merge(routes::auth::router())
-        .merge(routes::vault::router())
-        .merge(routes::lending::router())
-        .merge(routes::cards::router())
-        .merge(routes::bridge::router())
-        .merge(routes::webhooks::router())
+        .route("/healthz", axum::routing::get(routes::telemetry::healthz))
+        .route("/readyz", axum::routing::get(routes::telemetry::readyz));
+    // The local settlement harness has mock providers and a disposable database.
+    // These routes are compiled out of release builds.
+    #[cfg(debug_assertions)]
+    let fixtures = cfg.app_env == "test"
+        && cfg.bind_addr.starts_with("127.0.0.1:")
+        && cfg.vibed_base_url.starts_with("http://127.0.0.1:")
+        && std::env::var("DENPAY_LOCAL_FIXTURES").as_deref() == Ok("1");
+    let public = || {
+        Router::new()
+            .route(
+                "/api/lending/market",
+                axum::routing::get(routes::lending::market),
+            )
+            .route(
+                "/api/bridge/quote",
+                axum::routing::post(routes::bridge::get_bridge_quote),
+            )
+            .route(
+                "/api/devnet",
+                axum::routing::post(devnet).layer(axum::extract::DefaultBodyLimit::max(2048)),
+            )
+            .route(
+                "/api/{*disabled}",
+                axum::routing::any(|| async { axum::http::StatusCode::NOT_FOUND }),
+            )
+    };
+    #[cfg(debug_assertions)]
+    let app = if fixtures {
+        app.merge(routes::vault::router())
+            .merge(routes::lending::router())
+            .merge(routes::cards::router())
+            .merge(routes::webhooks::router())
+    } else {
+        app.merge(public())
+    };
+    #[cfg(not(debug_assertions))]
+    let app = app.merge(public());
+    let app = app
         .fallback_service(spa_service)
         .with_state(state)
         .layer(CompressionLayer::new())
@@ -197,4 +218,35 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("graceful_shutdown_triggered");
+}
+
+// Only this fixed loopback service has access to the scoped Devnet operator.
+async fn devnet(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
+    use axum::http::StatusCode;
+    if headers.get("origin").and_then(|v| v.to_str().ok())
+        != Some(state.config.app_url.trim_end_matches('/'))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .post("http://127.0.0.1:18096/")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !response.status().is_success() {
+        return Err(response.status());
+    }
+    Ok(axum::Json(
+        response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?,
+    ))
 }

@@ -873,7 +873,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 Payment request <b className="text-white">{harvestResult.payment.id}</b> · Pay{' '}
                 {harvestResult.payment.pay_amount} USDC
                 {sandbox ? (
-                  <a href="/#vault" className="textlink">
+                  <a href="/app#vault" className="textlink">
                     View test payments
                   </a>
                 ) : (

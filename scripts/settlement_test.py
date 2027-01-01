@@ -68,7 +68,7 @@ upstream="http://127.0.0.1:"+str(server.server_port)
 bind="127.0.0.1:"+str(port())
 base="http://"+bind
 key=secrets.token_hex(24)
-config=dict(DENPAY_TEST_KAMINO=upstream,DENPAY_SWAP_PROGRAMS="fixture-router",APP_ENV="test",APP_URL=base,BIND_ADDR=bind,DATABASE_URL=f"postgres://postgres:{env['PGPASSWORD']}@localhost:{env['PGPORT']}/{db}",VIBED_MODE="sandbox",VIBED_BASE_URL=upstream,VIBED_TEST_API_KEY="vbd_test_dummy",VIBED_WEBHOOK_SECRET=key,SESSION_SECRET=key,TELEGRAM_BOT_TOKEN="",TELEGRAM_ADMIN_CHAT_ID="",SOLANA_RPC_PRIMARY=upstream,SOLANA_RPC_FALLBACK=upstream,FRONTEND_DIST_DIR=str(work),VIBED_TERMINAL_KEY="fixture",RUST_LOG="error")
+config=dict(DENPAY_LOCAL_FIXTURES="1",DENPAY_TEST_KAMINO=upstream,DENPAY_SWAP_PROGRAMS="fixture-router",APP_ENV="test",APP_URL=base,BIND_ADDR=bind,DATABASE_URL=f"postgres://postgres:{env['PGPASSWORD']}@localhost:{env['PGPORT']}/{db}",VIBED_MODE="sandbox",VIBED_BASE_URL=upstream,VIBED_TEST_API_KEY="vbd_test_dummy",VIBED_WEBHOOK_SECRET=key,SESSION_SECRET=key,TELEGRAM_BOT_TOKEN="",TELEGRAM_ADMIN_CHAT_ID="",SOLANA_RPC_PRIMARY=upstream,SOLANA_RPC_FALLBACK=upstream,FRONTEND_DIST_DIR=str(work),VIBED_TERMINAL_KEY="fixture",RUST_LOG="error")
 app=subprocess.Popen(["backend/target/debug/denpay-server"],env=config,stdout=open(work/"test.log","w"))
 def hook(event,bad=False):
     data=json.dumps(event).encode()
@@ -85,7 +85,7 @@ try:
         except requests.ConnectionError:time.sleep(.1)
     else:raise RuntimeError("Test server did not start")
     probe=subprocess.run(["backend/target/debug/denpay-server"],env={**config,"BIND_ADDR":"127.0.0.1:"+str(port()),"VIBED_MODE":"live","VIBED_LIVE_API_KEY":"vbd_live_dummy"},capture_output=True,timeout=10)
-    assert probe.returncode!=0 and b"Database mode mismatch" in probe.stderr,probe.stderr
+    assert probe.returncode!=0 and b"This build requires Vibed Sandbox" in probe.stderr,probe.stderr
     result=requests.get(base+"/api/demo?floor=1000&buffer=5&split=35&shock=25",timeout=5).json()
     assert float(result["shield"]["safe_spend_ceiling_usd"])==56.52
     assert float(result["loaded"])==35 and float(result["remaining"])==16.60

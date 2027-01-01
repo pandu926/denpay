@@ -1,0 +1,20 @@
+[Unit]
+Description=DenPay Devnet refill pilot
+After=network-online.target
+[Service]
+DynamicUser=yes
+StateDirectory=denpay-devnet
+StateDirectoryMode=0700
+WorkingDirectory=/opt/denpay-devnet
+LoadCredential=operator:/root/.config/denpay-dev/operator.json
+EnvironmentFile=/etc/denpay-devnet.env
+ExecStart=/usr/bin/node scripts/devnet-service.mjs
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
+[Install]
+WantedBy=multi-user.target

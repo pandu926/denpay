@@ -15,7 +15,7 @@ function ProofHeader() {
       <nav>
         <a href="/demo">Demo</a>
         <a href="/benchmarks">Benchmarks</a>
-        <a href="/" className="textlink">
+        <a href="/app" className="textlink">
           Open app <ArrowUpRight size={15} />
         </a>
       </nav>
@@ -59,7 +59,14 @@ const total = (label: string, value: string) => (
   </div>
 );
 export function Demo() {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(() =>
+    Math.max(
+      0,
+      steps.findIndex(
+        (label) => label.toLowerCase() === new URLSearchParams(location.search).get('step'),
+      ),
+    ),
+  );
   function go(next: number) {
     setStep(next);
     requestAnimationFrame(() => {
@@ -67,7 +74,13 @@ export function Demo() {
         document.querySelector('.stepNav')?.scrollIntoView({ block: 'start' });
     });
   }
-  const [params, change] = useState(initial);
+  const [params, change] = useState(() => {
+    const raw = new URLSearchParams(location.search).get('split');
+    const split = raw === null || raw.trim() === '' ? initial.split : Number(raw);
+    return Number.isInteger(split) && split >= 0 && split <= 40 && split % 5 === 0
+      ? { ...initial, split }
+      : initial;
+  });
   const [rates, setRates] = useState<Market>();
   const [rateError, setRateError] = useState(false);
   const [rateTry, retryRates] = useState(0);
@@ -189,10 +202,11 @@ export function Demo() {
       <main>
         <div className="proofIntro">
           <small>Interactive demo · About one minute</small>
-          <h1>Spend your profits. Keep your principal.</h1>
+          <h1>How much profit goes on your card?</h1>
           <p>
-            Bridge quotes and Kamino rates come from providers. All transactions are simulated. No
-            wallet required.
+            Split a $100 profit between a virtual card, loan repayment and your wallet. Try a coffee
+            purchase and see how a market drop affects spending. Simulated transactions · No wallet
+            needed.
           </p>
         </div>
         <div className="stepNav">
@@ -382,6 +396,9 @@ export function Demo() {
                 <Line name="Stressed LTV" value={percent(d.stressed_ltv)} />
                 <Line name="Pending SOL buy" value={money(r.dca.total_added_usd)} />
                 <div className="demoLinks">
+                  <a className="textlink" href="/smart-account">
+                    Devnet refill <ArrowUpRight size={15} />
+                  </a>
                   <a className="textlink" href="/lending">
                     Explore Kamino <ArrowUpRight size={15} />
                   </a>

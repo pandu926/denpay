@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Navbar, TabKey, tabs } from './components/Navbar';
+import { ProductIntro } from './components/ProductIntro';
 import { Overview } from './components/Overview';
 
 import { BridgeView } from './components/BridgeView';
@@ -174,6 +175,7 @@ export function App() {
         setModalOpen={setOpen}
       />
       <main>
+        {activeTab === 'overview' && !solanaWallet && !evmWallet && <ProductIntro />}
         {failed && (
           <div role="alert">
             {publicConfig?.vibed_livemode && !siwsAuthed ? (

@@ -199,9 +199,9 @@ export function Overview({ vault, card, client, wallet, navigate, connect, sandb
   return (
     <>
       <div className="introLinks">
-        <h2>Spend your profits. Keep your principal.</h2>
+        <h2>{sandbox ? 'Sandbox overview' : 'Your portfolio'}</h2>
         <a href="/demo" className="textlink">
-          Try the 60-second demo <ArrowUpRight size={16} />
+          Full demo <ArrowUpRight size={16} />
         </a>
         <a href="/benchmarks" className="textlink">
           Benchmarks

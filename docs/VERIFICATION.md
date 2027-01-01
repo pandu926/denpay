@@ -13,9 +13,8 @@ Install the [preview dependencies](../README.md#run-locally). Run commands from 
 | `(cd backend && cargo test -p denpay-server public_market -- --ignored)` | Public Kamino data using an example wallet from the API documentation |
 | `./scripts/benchmarks.sh` | Deterministic scenarios, quote sampling and a temporary PostgreSQL integration test |
 | `python3 scripts/demo_browser_test.py` | All nine steps at desktop and mobile widths, including loan rejection, optional credit, reserve limits and reset. Run the preview first. This check needs network access to Kamino. |
-| `python3 scripts/lending_browser_test.py` | Wallet review, cancellation, amount mismatch, simulated finality and mobile layout. Start `./scripts/preview.sh` in another terminal first. |
 
-The browser test intercepts authentication, wallet and transaction calls. It never needs a private key. The preview and benchmark scripts use temporary databases. The benchmark replaces [the results file](../frontend/public/benchmark-results.json) after a successful run. Restart the preview to see the new numbers.
+The demo test rejects unexpected write requests. It never needs a private key. The preview and benchmark scripts use temporary databases. The benchmark replaces [the results file](../frontend/public/benchmark-results.json) after a successful run. Restart the preview to see the new numbers.
 
 ## Read the evidence
 
@@ -26,33 +25,17 @@ The browser test intercepts authentication, wallet and transaction calls. It nev
 
 These checks do not measure user adoption, live card acceptance, Telegram delivery or production liquidation outcomes.
 
-## Integration boundaries
+## Public release
 
-### Trading and cards
+- `/readyz` reports `network=devnet`, `vibed_mode=sandbox` and `mainnet_transactions=false`. This checks the server and database. It does not verify external provider availability.
+- `/demo` is browser-only until a visitor chooses to send feedback. `/demo?step=transfer` loads reference quotes and a simulated portfolio. `/app` and `/smart-account` open the Devnet pilot.
+- The release build exposes only reference quotes and rates, demo calculations, health endpoints, static files and the pilot proxy. The legacy fixture routes require a debug build, a loopback test server and mock provider, and an explicit fixture flag.
+- Verify with `DEMO_BASE=https://denpay.rbexp.com python3 scripts/landing_browser_test.py` and the corresponding demo test. No wallet or survey submission is needed.
 
-Set `DENPAY_SWAP_PROGRAMS` to a comma-separated list of Solana program IDs verified for the deployed trading routes. Empty disables new trade credits. Never copy the test router into a deployment.
+## Operator setup
 
-A credited swap needs a finalized transaction, the wallet as fee payer and signer, an approved top-level router instruction referencing that wallet, and opposite asset and USDC balance changes. The ledger calculates weighted average cost from recorded acquisitions. It cannot reconstruct missing trade history or price all network fees and rent in USD.
+The [systemd unit](../frontend/scripts/denpay-devnet.service) expects Node 26, the frontend scripts, package dependencies and shared TypeScript library files under `/opt/denpay-devnet`. Configure only `VIBED_MODE=sandbox` and a test key in `/etc/denpay-devnet.env`. Keep the Devnet delegate outside the repository. The systemd credential must match the public operator in `frontend/src/lib/earn.ts`. For a fork, change the public key and login domain in both the client and worker. Never install a user's wallet on the service.
 
-Harvest checks available USDC, recorded gains, pending requests and the protected target. In live card mode it also accounts for the supported Kamino position. The payment request still needs funding. A signed webhook or provider reconciliation reports settlement. An EVM hash alone does not establish completion. An underpayment credit records a claim in the ledger. It does not establish that a refund arrived.
+Back up the restricted state directory under `/var/lib/denpay-devnet`. It contains wallet-to-card references and refill journals. If a refill remains pending, check the Devnet reserve signature and Vibed records before taking any action. Avoid replaying an uncertain charge under a new idempotency key. A revoked or expired grant can interrupt confirmation. Owners can still withdraw their test tokens.
 
-A queued buy is an allocation. Live execution requires separate wallet funds and a finalized transaction matching the selected batch. Sandbox execution records a simulation.
-
-### Kamino
-
-DenPay reads the standard **Vanilla** position in Kamino's main market. It sends the public wallet address to Kamino for position lookup and unsigned transaction preparation. Other markets and leveraged products are outside this calculation.
-
-- **Review** — The server simulates the unsigned transaction. The browser checks the wallet, program, asset, reserve, instructions and amount before wallet approval. Withdrawals use collateral shares. A changed exchange rate may require a new simulation.
-- **Borrowing** — Risk-increasing requests must stay below the lowest of 30% LTV, Kamino's maximum LTV and 80% of the liquidation threshold. The estimate adds 1% to the new debt for risk calculations. Market moves and interest can change the result after review.
-- **Monitoring** — Opted-in positions are queued for checks roughly every 90 seconds. Alerts start at 30% LTV or 80% of the liquidation threshold, whichever is lower. The notification cooldown is one hour. Card freezing is opt-in. Disabling monitoring does not unfreeze cards.
-- **Interest** — The estimate compares observed USDC supply while collateral shares stay constant. A share change resets the baseline. Activity between observations may be missed. A withdrawal can include principal.
-- **Allocation** — The suggested split uses up to 60% of the selected profit for USDC debt and 15% for the card. The rest stays in the wallet. Repayment and card funding require separate approval.
-- **Card funding** — For a finalized USDC withdrawal or loan, the linked top-up is capped at net receipts divided by 1.10, rounded down to cents, with a $9 minimum. Only one linked payment request is permitted per signature. The provider sets the actual fee.
-
-See Kamino's [transaction guide](https://docs.kamino.com/build/developers/api-vs-sdk), [loan data](https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/loan-detail) and [liquidation rules](https://docs.kamino.com/products/borrow/liquidations).
-
-## Deployment checklist
-
-1. Review [.env.example](../.env.example). Replace placeholders, set local paths and keep secrets outside Git. Only Vibed's [publishable Terminal key](https://vibed.cards/llms.txt) belongs in the browser.
-2. Use separate databases for sandbox and live cards. Back up PostgreSQL before starting the server. SQLx applies [migrations](../backend/migrations) at startup. Check for duplicate non-null purchase IDs in `dca_queue.card_tx_id` and duplicate source hashes per chain in `cross_chain_intents` before applying the unique indexes.
-3. Deploy matching backend and frontend versions. Check `/healthz`, `/readyz`, the card environment and the signed-in flow. Card sandbox mode does not turn wallet operations into testnet transactions.
+The recorded test can be checked with `cd frontend && node scripts/verify-earn.mjs` using the original sandbox project credentials. A subsequent pilot test also verified [refill](https://explorer.solana.com/tx/4VZ5mvgkkM1jaJrcDjVR28XU4t4gGHaz4v3JYmTLVJjb3Tpe61EyTK1vmv4NADwSzJWALv6nNMSziQxHfdSEM6yT?cluster=devnet), [confirmation](https://explorer.solana.com/tx/nHR1JE7E1HtxcWAtZjw9aqnoMdUAEnw3wWFPd2JAg2YZrNnvChD4E53jL8Gx3Nv4ULNKXTH5Esk5ocTTr7AfVW2?cluster=devnet) and [revocation](https://explorer.solana.com/tx/2iKvK2gnkJqE3Kcc3BqG3y7jejdHaxQ3NNwzbd8zouMsaX9v8UFkAp6moz4tsLRoo72RKvGoyjuerpUxMMadQPVb?cluster=devnet) with the project wallet.

@@ -32,19 +32,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/admin/card-issuance", post(admin_toggle_card_issuance))
 }
 
-async fn healthz() -> (StatusCode, Json<Value>) {
+pub(crate) async fn healthz() -> (StatusCode, Json<Value>) {
     (
         StatusCode::OK,
         Json(json!({ "status": "ok", "service": "denpay-server" })),
     )
 }
 
-async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+pub(crate) async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
         .fetch_one(&state.db)
         .await
         .is_ok();
-    let sol_slot = state.solana.get_slot().await.ok();
 
     if !db_ok {
         return Err(AppError::Internal("Database unavailable".into()));
@@ -52,11 +51,10 @@ async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
 
     Ok(Json(json!({
         "status": "ready",
-        "env": state.config.app_env,
+        "network": "devnet", "mainnet_transactions": false,
         "database": "connected",
         "vibed_mode": state.config.vibed_mode,
-        "solana_mainnet_slot": sol_slot.map(|s| s.0),
-        "solana_rpc_source": sol_slot.map(|s| s.1),
+
         "card_issuance_paused": state.is_card_issuance_paused()
     })))
 }

@@ -82,6 +82,8 @@ svg {
   gap: 8px;
 }
 .wordmark {
+  display:flex;
+  align-items:center;
   height: 82px;
   padding: 0 12px;
 }
@@ -1176,4 +1178,55 @@ details.limit {
   .stepNav span {
     padding: 4px 7px;
   }
+}
+
+.productIntro {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(310px, 1fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 66px);
+  padding: 0 0 32px;
+  margin-bottom: 26px;
+  border-bottom: 1px solid var(--line);
+}
+.productIntro h2 {
+  max-width: 20ch;
+  font-size: clamp(32px, 3.35vw, 50px);
+  font-weight: 550;
+  letter-spacing: -.05em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+.productIntro p {
+  margin: 15px 0 21px;
+  max-width: 56ch;
+  font-size: 15px;
+  line-height: 1.55;
+  color: #b7bac2;
+}
+.introActions, .profitExample dl, .profitBar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.introActions { flex-wrap: wrap; row-gap: 12px; }
+.profitExample figcaption { gap: 8px; flex-wrap: wrap; }
+.profitExample strong { font-weight: 550; letter-spacing: -.02em; }
+.profitExample span, .profitExample dt { color: var(--sub); font-size: 13px; }
+.profitBar { gap: 3px; margin: 17px 0; }
+.profitBar i { height: 10px; border-radius: 2px; }
+.profitBar i:first-child { flex: 35; background: var(--lime); }
+.profitBar i:nth-child(2) { flex: 60; background: #b8b2fb; }
+.profitBar i:last-child { flex: 5; background: #cacdd2; }
+.profitExample dl { justify-content: space-between; gap: 8px; }
+.profitExample dd { font-size: 25px; letter-spacing: -.04em; font-weight: 550; }
+.profitExample dl div:first-child dd { color: var(--lime); }
+.profitExample dl div:nth-child(2) dd { color: #b8b2fb; }
+.profitExample dl div:last-child dd { color: #cacdd2; }
+@media (max-width: 760px) {
+  .productIntro { grid-template-columns: 1fr; gap: 26px; padding: 7px 3px 20px; margin-bottom: 20px; }
+  .productIntro p { font-size: 14px; margin: 12px 0 16px; }
+  .profitBar { margin: 12px 0; }
+  .profitExample dt, .profitExample span { font-size: 12px; }
+  .introActions { column-gap: 12px; }
 }

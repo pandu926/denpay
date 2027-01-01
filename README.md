@@ -1,18 +1,25 @@
 # DenPay
 
-**How much of a winning trade can you spend while keeping your reserve intact?**
+**Deposit USDC. Spend by card. Let DenPay handle the refill.**
 
-DenPay connects a Solana trading terminal, Kamino lending and a Vibed virtual card. Set a principal target, add a buffer, then compare your estimated spending limit with the profit you actually realized.
+[Try a $9.10 coffee](https://denpay.rbexp.com/demo) · [Open the Devnet pilot](https://denpay.rbexp.com/app) · [See the recorded test](https://denpay.rbexp.com/#proof) · [Benchmarks](https://denpay.rbexp.com/benchmarks)
 
-[**Try the 60-second demo**](https://denpay.rbexp.com/demo) · [Open DenPay](https://denpay.rbexp.com/) · [Explore lending](https://denpay.rbexp.com/lending) · [View benchmarks](https://denpay.rbexp.com/benchmarks)
+The public build runs on **Solana Devnet and Vibed Sandbox**. The one-click demo simulates a purchase without a wallet. The connected pilot uses test USDC, a Kamino reserve on Devnet and a test card per wallet. **No mainnet transactions or real purchases.**
 
-> The demo needs no wallet and moves no funds. The public app uses **sandbox cards**. Trading, wallet transfers and Kamino operations can request **real mainnet transactions**.
+![Wallet-free DenPay demo](docs/coffee.png)
 
-[![DenPay reserve settings and calculation for a $1,220 example portfolio](docs/reserve.png)](https://denpay.rbexp.com/demo)
+## Try the pilot
+
+1. Connect a Devnet wallet with test SOL for fees and rent and 20 [Circle test USDC](https://faucet.circle.com/).
+2. Choose **Deposit**. Optional automatic refills can use principal. Review the wallet login message and approve the Devnet transaction. The first card load redeems 10.30 receipts.
+3. Choose **Spend** and try the $9.10 café purchase. At $0.90 the card is below the $1 threshold. The operator redeems another 9.38 receipts and checks that Vibed has restored the card to $10.
+4. Choose **Withdraw** to revoke the grant and return the vault balance and remaining receipts' proceeds to your wallet. Disconnecting leaves the grant in effect until expiry.
+
+The pilot supports ten external wallets and one café purchase per wallet. The operator has a one-hour grant and a 20 USDC daily cap including fees, resetting at midnight UTC. The grant can be revoked under Spend. The program is experimental and unaudited.
 
 ## Follow the money in nine steps
 
-In the [demo](https://denpay.rbexp.com/demo), compare routes from Base to Solana, then step through a separate example portfolio.
+In the [extended simulation](https://denpay.rbexp.com/demo?step=transfer), compare routes from Base to Solana, then step through a separate example portfolio.
 
 | Step | What happens |
 | --- | --- |
@@ -26,17 +33,46 @@ In the [demo](https://denpay.rbexp.com/demo), compare routes from Base to Solana
 
 The projection assumes constant prices and rates. The repayment example excludes interest and fees. Try raising the principal target to $1,500. The estimated limit and simulated top-up both fall to zero.
 
-## What runs today
+## Smart account on Solana Devnet
 
-| Feature | Behavior |
+Open [the proof section](https://denpay.rbexp.com/#proof) to inspect the recorded run without a wallet. With a Devnet wallet you can create an Earn vault, deposit [Circle test USDC](https://faucet.circle.com/) into one [KLend reserve](https://explorer.solana.com/address/HRwMj8uuoGVWCanKzKvpTWN5ZvXjtjKGxcFbn2qTPKMW?cluster=devnet) and redeem the receipt tokens. Use Devnet SOL for rent and fees. The [Anchor program](smart-account/src/earn.rs) restricts the mint, reserve, market and withdrawal destination. This test assumes at least one receipt per deposited USDC and one USDC per redeemed receipt. A change in the exchange rate can block the operation.
+
+| Recorded test | Result |
 | --- | --- |
-| [Transfer](https://denpay.rbexp.com/#bridge) | Compare quotes from Relay, LI.FI and deBridge for USDC on Solana. Card funding tracks the provider’s payment status. |
-| [Trade](https://denpay.rbexp.com/#terminal) | Explore Vibed market data and review swaps in your wallet. The server can calculate weighted average cost from verified acquisitions. Swap credit and profit-based top-ups are disabled on the public deployment until trusted router IDs are configured. |
-| [Lend](https://denpay.rbexp.com/lending) | View Kamino rates, supply or withdraw SOL and USDC, borrow USDC against SOL, and repay debt. Each mainnet action requires wallet approval. |
-| [Cards](https://denpay.rbexp.com/#vault) | Test card payments, spending rules and purchase round-ups. Signed webhook processing records the debit and buy allocation together. |
-| Risk monitoring | Opt in to loan-to-value alerts and optional card freezes. Link Telegram under Cards for notifications. Freezing a card cannot prevent collateral liquidation. |
+| [Deposit](https://explorer.solana.com/tx/7KrkvYqUP4Y9BTCDEm3KrNrFLkPB4V9ddPprEfgvGJN1JMvDf2VWjtLkBujvdRbT1d9pqLJ1Rwqq2gguHPgCb73?cluster=devnet) | 20 Circle Devnet USDC supplied to KLend |
+| [Initial withdrawal](https://explorer.solana.com/tx/4Tf9URz8wabAmEk3Nemxz9HXVRZ2CHECieMLuJsaHp1DPAXK5qiJpXDc6xomDqQNshbx8HsrjuvTWcho6WH5Rkrc?cluster=devnet) | 10.30 USDC returned to the vault, $10 credited on Vibed Sandbox |
+| Sandbox purchase | $9.10 spent, leaving $0.90 below the $1 threshold |
+| [Second withdrawal](https://explorer.solana.com/tx/4auNz9wFBpTpmaGQgc97bNZaVdqZN2jRRUzEHUPzgUGnU91wC3iHN78KFUYpWSSR6gGcR4cRbNx3Pu98ijTgcc5A?cluster=devnet) | 9.38 USDC returned to the vault, including the equivalent of $0.28 in fees |
+| [Operator confirmation](https://explorer.solana.com/tx/59GYKuCDJ35ZjRHiJfkNewn6vfQsMQfpJicMVZXeWHegRh8yp7RuVFkoi1ZbFKbGzFHm6yCWtLimnegFfgmbt4QH?cluster=devnet) | Card balance restored to $10, 0.32 receipt tokens remaining |
 
-The reserve limits **Harvest payment requests**. It does not lock wallet assets on-chain. Manual transfers remain under the user's control. Borrowed funds remain debt.
+**Two independent ledgers.** Redemptions use principal and remain in the owner's vault. The card receives test credits from Vibed’s sandbox balance. The operator reads the sandbox balance off-chain and reports it to the program. No Devnet tokens go to Vibed. The example demonstrates redemption and reconciliation. It makes no claim of realized yield.
+
+### Per-wallet pilot
+
+[Axum](backend/crates/denpay-server/src/main.rs) forwards same-origin pilot requests to a [loopback service](frontend/scripts/devnet-service.mjs). The service verifies a single-use wallet challenge and binds the card to the owner’s Earn account. The dedicated operator can reserve and confirm refills. Only the owner can release vault funds. A [reconciliation journal](frontend/scripts/card-cycle.mjs) records the sequence and transaction signature before requesting a sandbox top-up. A failed or ambiguous request may require manual reconciliation.
+
+The CLI report `node frontend/scripts/pilot-report.mjs` reads local pilot state on the host. It excludes the project test wallet and reports opt-in survey totals separately. Responses are anonymous and may repeat.
+
+### Original recorded test
+
+The worker is limited to the project test wallet and one sandbox card. Connecting another wallet does not grant access to this card. The owner signs an hour-long authorization with a 20 USDC daily cap, including fees. A separate operator can redeem to the vault and acknowledge a refill. Only the owner can release vault tokens to an owner-controlled wallet. The authorization expires automatically and is independently revocable. The simulator pause button only controls the simulator.
+
+The maintainer runs these scripts from `frontend/` with Node 26. They require the repository's private sandbox configuration and dedicated Devnet keypairs outside the repository. No API key is bundled into the web app.
+
+- `node scripts/verify-earn.mjs` checks finalized Solana transactions and the matching three Vibed records without sending transactions.
+- `node scripts/refill.mjs inspect` reads the test card. The initial setup uses `issue` once and `enable` for the owner grant.
+- `node scripts/refill.mjs sync` reconciles once. The optional `watch` action polls every 15 seconds for up to one hour. The `purchase` action requests a $9.10 sandbox purchase and runs reconciliation. Use `revoke` to stop further operator withdrawals.
+- `node scripts/check-earn-guards.mjs` runs RPC simulations against the post-test position while the grant is active.
+
+The worker waits for finality before requesting a top-up. Each redemption has a sequence number and a unique Vibed idempotency key. A pending redemption blocks another one. Keep the private reconciliation journal under `~/.config/denpay-dev/`. A missing journal, an ambiguous payment or a stale request requires manual comparison with the provider ledger. This experimental program is unaudited.
+
+### Local simulator
+
+Run `./smart-account/local.sh` on a firewalled development machine with Agave 4.0, Cargo and SBF tools v1.57. Agave may expose RPC and faucet ports on all interfaces. On Linux as root the script uses systemd to limit traffic to localhost. Run `cd frontend && pnpm install --frozen-lockfile && node --test tests/*.mjs && pnpm dev` in a second terminal. Open [the local simulator](http://127.0.0.1:5173/smart-account?local). Its per-owner SPL mint, 5% simple APR and internal card ledger are synthetic. Reloading ends the temporary wallet session.
+
+## Scope
+
+The nine-step simulation illustrates cross-chain quotes, borrowing, profit allocation, round-ups and a card freeze. Market and quote endpoints expose reference data only. Mainnet transaction preparation, trading, bridge execution, Telegram and legacy card routes are disabled in the public build. The settlement benchmark uses isolated mock providers.
 
 ## Run locally
 
@@ -49,7 +85,7 @@ cd denpay
 ./scripts/preview.sh
 ```
 
-Open [localhost:8137/demo](http://127.0.0.1:8137/demo). The preview uses a temporary database and needs no API keys or `.env` file. Stop it with Ctrl+C. Live quotes and rates need internet access.
+Open [localhost:8137/demo](http://127.0.0.1:8137/demo). The wallet-free preview uses a temporary database and needs no API keys or `.env` file. Stop it with Ctrl+C. Live quotes and rates need internet access. Automatic refills and feedback require the separately configured pilot service.
 
 ## Verify the results
 

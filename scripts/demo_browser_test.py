@@ -20,6 +20,12 @@ with sync_playwright() as pw:
             route.continue_()
         p.route("**/*", inspect)
         assert p.goto(base+"/demo").ok
+        p.get_by_role("button", name="Spend $9.10").click()
+        expect(p.get_by_role("heading")).to_have_text("Back to $10.")
+        expect(p.locator(".quick main")).to_contain_text("19.68")
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.get_by_role("button", name="Replay").click()
+        p.get_by_text("Explore all nine steps",exact=False).click()
         buttons = p.locator(".stepNav button")
         panel = p.locator(".demoGrid")
         expect(buttons).to_have_count(9)
